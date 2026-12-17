@@ -11,3 +11,6 @@ mobile/android/app/build/
 *.apk
 *.aab
 *.log
+google-services.json
+*firebase-adminsdk*.json
+*.keystore

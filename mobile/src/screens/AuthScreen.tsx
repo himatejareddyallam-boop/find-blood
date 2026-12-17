@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -17,6 +18,7 @@ import { ThemeToggle } from '../components/ThemeToggle';
 import { ALL_BLOOD_GROUPS } from '../core/blood';
 import { AnonymousSession, BloodGroup } from '../core/types';
 import { FindBloodApi } from '../services/api';
+import { getFcmDeviceToken } from '../services/notifications';
 import {
   LocalZoneSnapshot,
   ZONE_PRESETS,
@@ -41,6 +43,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [otpCode, setOtpCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [acceptedTerms, setAcceptedTerms] = useState(true);
+  const [showTermsModal, setShowTermsModal] = useState(false);
 
   useEffect(() => {
     detectLocalZone().then(setZone);
@@ -48,6 +52,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
   const handleRequestOtp = async () => {
     setError(null);
+    if (!acceptedTerms) {
+      setError('Please accept the Terms, Privacy & Safety notice to continue.');
+      return;
+    }
     const trimmed = email.trim();
     if (!trimmed.includes('@') || !trimmed.includes('.')) {
       setError('Enter a valid email address for the one-time passcode.');
@@ -75,12 +83,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
     }
     setLoading(true);
     try {
+      const fcmToken = await getFcmDeviceToken();
       const session = await FindBloodApi.verifyOtp(
         challengeId,
         otpCode.trim(),
         bloodGroup,
         zone.zoneGeohash4,
-        zone.zoneGeohash5
+        zone.zoneGeohash5,
+        fcmToken,
+        zone.targetGeohash4Topics
       );
       await saveAnonymousSession(session);
       onAuthenticated(session, zone);
@@ -229,6 +240,35 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 </View>
               </View>
 
+              <View style={styles.termsRow}>
+                <Pressable
+                  onPress={() => setAcceptedTerms(!acceptedTerms)}
+                  style={[
+                    styles.checkbox,
+                    {
+                      borderColor: acceptedTerms ? colors.crimson : colors.border,
+                      backgroundColor: acceptedTerms
+                        ? colors.crimson
+                        : 'transparent',
+                    },
+                  ]}
+                >
+                  {acceptedTerms ? (
+                    <Text style={styles.checkmark}>✓</Text>
+                  ) : null}
+                </Pressable>
+                <Text style={[styles.termsText, { color: colors.textSecondary }]}>
+                  I agree to the{' '}
+                  <Text
+                    onPress={() => setShowTermsModal(true)}
+                    style={[styles.termsLink, { color: colors.crimson }]}
+                  >
+                    Terms, Privacy & Medical Disclaimer
+                  </Text>
+                  .
+                </Text>
+              </View>
+
               {error ? (
                 <Text style={[styles.error, { color: colors.crimson }]}>
                   {error}
@@ -296,6 +336,35 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 onChangeText={setOtpCode}
               />
 
+              <View style={styles.termsRow}>
+                <Pressable
+                  onPress={() => setAcceptedTerms(!acceptedTerms)}
+                  style={[
+                    styles.checkbox,
+                    {
+                      borderColor: acceptedTerms ? colors.crimson : colors.border,
+                      backgroundColor: acceptedTerms
+                        ? colors.crimson
+                        : 'transparent',
+                    },
+                  ]}
+                >
+                  {acceptedTerms ? (
+                    <Text style={styles.checkmark}>✓</Text>
+                  ) : null}
+                </Pressable>
+                <Text style={[styles.termsText, { color: colors.textSecondary }]}>
+                  I agree to the{' '}
+                  <Text
+                    onPress={() => setShowTermsModal(true)}
+                    style={[styles.termsLink, { color: colors.crimson }]}
+                  >
+                    Terms, Privacy & Medical Disclaimer
+                  </Text>
+                  .
+                </Text>
+              </View>
+
               {error ? (
                 <Text style={[styles.error, { color: colors.crimson }]}>
                   {error}
@@ -341,6 +410,54 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           )}
         </View>
       </ScrollView>
+
+      <Modal visible={showTermsModal} animationType="slide" transparent>
+        <View
+          style={[
+            styles.modalBackdrop,
+            { backgroundColor: colors.modalOverlay },
+          ]}
+        >
+          <View
+            style={[styles.modalSheet, { backgroundColor: colors.surface }]}
+          >
+            <Text style={[styles.cardTitle, { color: colors.text }]}>
+              Terms, Privacy & Medical Disclaimer
+            </Text>
+            <ScrollView style={styles.modalScroll}>
+              <Text style={[styles.modalBody, { color: colors.textSecondary }]}>
+                <Text style={styles.bold}>1. Voluntary & Non-Commercial: </Text>
+                Find Blood is a free community coordination tool. Buying,
+                selling, or soliciting payment for blood is strictly prohibited.
+                {"\n\n"}
+                <Text style={styles.bold}>2. Licensed Facilities Only: </Text>
+                Find Blood does not collect, screen, or supply blood. All donor
+                screening, cross-matching, and transfusions must occur at a
+                licensed hospital or blood bank.
+                {"\n\n"}
+                <Text style={styles.bold}>3. No Medical Liability: </Text>
+                We do not verify medical eligibility or guarantee donor
+                availability. In emergencies, contact local emergency services
+                or a licensed blood bank immediately.
+                {"\n\n"}
+                <Text style={styles.bold}>4. Privacy-First Data: </Text>
+                Your email is hashed one-way for OTP & the 100-day safety
+                cooldown and is never stored in plain text. Only coarse
+                geohash zones are used—never exact GPS.
+              </Text>
+            </ScrollView>
+            <Pressable
+              onPress={() => {
+                setAcceptedTerms(true);
+                setShowTermsModal(false);
+              }}
+              style={[styles.primaryBtn, { backgroundColor: colors.crimson }]}
+            >
+              <Text style={styles.primaryBtnText}>Accept & Close</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 };
@@ -486,5 +603,51 @@ const styles = StyleSheet.create({
   secondaryBtnText: {
     fontSize: 13,
     fontWeight: '500',
+  },
+  termsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 14,
+    gap: 10,
+  },
+  checkbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkmark: {
+    color: '#FFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  termsText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  termsLink: {
+    fontWeight: '600',
+    textDecorationLine: 'underline',
+  },
+  modalBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    borderTopLeftRadius: RADIUS.lg,
+    borderTopRightRadius: RADIUS.lg,
+    padding: 20,
+    maxHeight: '80%',
+  },
+  modalScroll: {
+    marginTop: 10,
+    maxHeight: 300,
+  },
+  modalBody: {
+    fontSize: 13,
+    lineHeight: 20,
   },
 });

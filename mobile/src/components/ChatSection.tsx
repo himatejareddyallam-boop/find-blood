@@ -21,6 +21,7 @@ interface ChatSectionProps {
   selectedRequestId: string | null;
   onSelectRequest: (requestId: string | null) => void;
   onSendMessage: (requestId: string, text: string) => Promise<void>;
+  onReportRequest?: (requestId: string) => void;
 }
 
 const QUICK_REPLIES = [
@@ -36,6 +37,7 @@ export const ChatSection: React.FC<ChatSectionProps> = ({
   selectedRequestId,
   onSelectRequest,
   onSendMessage,
+  onReportRequest,
 }) => {
   const { colors } = useTheme();
   const [draft, setDraft] = useState('');
@@ -169,6 +171,27 @@ export const ChatSection: React.FC<ChatSectionProps> = ({
             Code {activeThread.handoffCode} · {REQUEST_STATUS_LABELS[activeThread.status]} · You: {myRole}
           </Text>
         </View>
+        {onReportRequest ? (
+          <Pressable
+            onPress={() => onReportRequest(activeThread.id)}
+            style={[styles.backBtn, { backgroundColor: colors.crimsonSoft }]}
+          >
+            <Text style={[styles.backText, { color: colors.crimson }]}>
+              Report
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      <View
+        style={[
+          styles.safetyStrip,
+          { backgroundColor: colors.surfaceMuted, borderBottomColor: colors.border },
+        ]}
+      >
+        <Text style={[styles.safetyText, { color: colors.textSecondary }]}>
+          Meet only at a licensed hospital or blood bank. Paid donation is prohibited.
+        </Text>
       </View>
 
       {/* Messages List */}
@@ -409,4 +432,13 @@ const styles = StyleSheet.create({
   sendText: { color: '#FFF', fontSize: 13, fontWeight: '600' },
   closedBar: { borderTopWidth: 1, padding: 12, alignItems: 'center' },
   closedText: { fontSize: 12 },
+  safetyStrip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+  },
+  safetyText: {
+    fontSize: 11,
+    textAlign: 'center',
+  },
 });

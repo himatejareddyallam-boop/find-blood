@@ -221,10 +221,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       await FindBloodApi.acceptRequest(session, req.id);
       await scheduleDaily730PmFollowUps(req.id, req.hospitalLandmark, req.bloodGroup);
       await loadFeed();
-      Alert.alert(
-        'Accepted Anonymously',
-        `Handoff code: ${req.handoffCode}\nDaily 7:30 PM check-ins scheduled for up to 3 days.`
-      );
+      openGoogleMapsNavigation(req.centerGeohash5);
     } catch (e) {
       Alert.alert('Cannot Accept', e instanceof Error ? e.message : 'Action failed');
     }
@@ -287,9 +284,56 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     await loadFeed();
   };
 
-  const handleSignOut = async () => {
-    await clearAnonymousSession();
-    onSignOut();
+  const handleReport = (requestId: string) => {
+    Alert.alert(
+      'Report Request or Chat',
+      'Flag this thread for paid solicitation, spam, or unsafe behavior?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Report',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await FindBloodApi.reportContent(
+                session,
+                requestId,
+                'User flagged unsafe or commercial activity'
+              );
+              Alert.alert('Reported', 'Thank you. This activity has been flagged.');
+            } catch {
+              Alert.alert('Error', 'Unable to submit report right now.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleSignOut = () => {
+    Alert.alert('Session & Data', 'Choose how you want to exit:', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Reset Local Token',
+        onPress: async () => {
+          await clearAnonymousSession();
+          onSignOut();
+        },
+      },
+      {
+        text: 'Delete Data & Exit',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await FindBloodApi.deleteAccount(session);
+          } catch {
+            // Proceed to local cleanup even if offline
+          }
+          await clearAnonymousSession();
+          onSignOut();
+        },
+      },
+    ]);
   };
 
   return (
@@ -416,6 +460,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             selectedRequestId={selectedChatReqId}
             onSelectRequest={setSelectedChatReqId}
             onSendMessage={handleSendChatMessage}
+            onReportRequest={handleReport}
           />
         ) : (
           <>

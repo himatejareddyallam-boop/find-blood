@@ -20,6 +20,18 @@ export async function requestNotificationPermission(): Promise<boolean> {
   return status === 'granted';
 }
 
+export async function getFcmDeviceToken(): Promise<string | null> {
+  if (Platform.OS === 'web') return null;
+  try {
+    const granted = await requestNotificationPermission();
+    if (!granted) return null;
+    const tokenObj = await Notifications.getDevicePushTokenAsync();
+    return typeof tokenObj?.data === 'string' ? tokenObj.data : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Schedules up to 3 daily 7:30 PM local follow-up reminders when a donor accepts.
  * Cancelling on confirmation or after 3 days is handled via cancelFollowUpReminders.

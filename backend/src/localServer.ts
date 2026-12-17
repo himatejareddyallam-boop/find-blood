@@ -2,7 +2,23 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
+import * as admin from 'firebase-admin';
 import nodemailer from 'nodemailer';
+
+let fcmMessaging: admin.messaging.Messaging | null = null;
+try {
+  const saRaw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (saRaw) {
+    const parsed = JSON.parse(saRaw) as admin.ServiceAccount;
+    if (!admin.apps.length) {
+      admin.initializeApp({ credential: admin.credential.cert(parsed) });
+    }
+    fcmMessaging = admin.messaging();
+    console.log('[FindBlood FCM] Firebase Admin Messaging initialized');
+  }
+} catch (err) {
+  console.warn('[FindBlood FCM] Disabled:', (err as Error).message);
+}
 
 const PORT = Number(process.env.PORT || 5050);
 const OTP_PEPPER = process.env.OTP_PEPPER || 'find-blood-local-pepper';
@@ -24,12 +40,14 @@ interface StoredSession {
   zoneGeohash4: string;
   zoneGeohash5: string;
   timezone: string;
+  fcmToken?: string | null;
   createdAt: number;
 }
 
 interface StoredRequest {
   id: string;
   requesterAnonId: string;
+  requesterFcmToken?: string | null;
   bloodGroup: string;
   unitsNeeded: number;
   hospitalLandmark: string;
@@ -40,6 +58,7 @@ interface StoredRequest {
   handoffCode: string;
   acceptedByAnonId: string | null;
   acceptedByEmailHash: string | null;
+  acceptedByFcmToken?: string | null;
   acceptedAt: number | null;
   followUpCount: number;
   maxFollowUps: number;
@@ -63,6 +82,7 @@ interface DbSchema {
   donorCooldowns: Record<string, number>;
   requests: Record<string, StoredRequest>;
   messages: Record<string, StoredMessage[]>;
+  reports?: Array<{ id: string; requestId: string; reporterAnonId: string; reason: string; createdAt: number }>;
 }
 
 function loadDb(): DbSchema {
@@ -262,10 +282,19 @@ const server = http.createServer(async (req, res) => {
         zoneGeohash4: String(body.zoneGeohash4 || ''),
         zoneGeohash5: String(body.zoneGeohash5 || ''),
         timezone: String(body.timezone || 'UTC'),
+        fcmToken: body.fcmToken ? String(body.fcmToken) : null,
         createdAt: Date.now(),
       };
       db.sessions[hashToken(anonymousToken)] = stored;
       saveDb(db);
+
+      // Subscribe donor's device token to their 25km geohash4 topics
+      if (fcmMessaging && stored.fcmToken && Array.isArray(body.subscribeTopics)) {
+        const topics = (body.subscribeTopics as unknown[]).map(String).slice(0, 15);
+        await Promise.allSettled(
+          topics.map((h) => fcmMessaging!.subscribeToTopic(stored.fcmToken!, `geohash_${h}`))
+        );
+      }
 
       sendJson(res, 200, {
         session: {
@@ -337,6 +366,7 @@ const server = http.createServer(async (req, res) => {
       const reqDoc: StoredRequest = {
         id,
         requesterAnonId: session.anonymousId,
+        requesterFcmToken: session.fcmToken || null,
         bloodGroup: String(body.bloodGroup || 'O-'),
         unitsNeeded: Number(body.unitsNeeded || 1),
         hospitalLandmark: String(body.hospitalLandmark || '').trim(),
@@ -351,6 +381,7 @@ const server = http.createServer(async (req, res) => {
         handoffCode: `FB-${crypto.randomInt(1000, 9999)}`,
         acceptedByAnonId: null,
         acceptedByEmailHash: null,
+        acceptedByFcmToken: null,
         acceptedAt: null,
         followUpCount: 0,
         maxFollowUps: MAX_FOLLOW_UPS,
@@ -363,7 +394,33 @@ const server = http.createServer(async (req, res) => {
       db.messages[id] = [];
       saveDb(db);
 
-      const { acceptedByEmailHash: _e, ...safe } = reqDoc;
+      if (fcmMessaging) {
+        const topics = reqDoc.targetGeohash4Topics.slice(0, 15);
+        await Promise.allSettled(
+          topics.map((hash) =>
+            fcmMessaging!.send({
+              topic: `geohash_${hash}`,
+              notification: {
+                title: `Urgent ${reqDoc.bloodGroup} Blood Needed`,
+                body: `${reqDoc.hospitalLandmark} · Zone #${reqDoc.centerGeohash5}`,
+              },
+              data: {
+                type: 'NEW_BLOOD_REQUEST',
+                requestId: id,
+                bloodGroup: reqDoc.bloodGroup,
+                centerGeohash5: reqDoc.centerGeohash5,
+              },
+            })
+          )
+        );
+      }
+
+      const {
+        acceptedByEmailHash: _e,
+        requesterFcmToken: _rf,
+        acceptedByFcmToken: _af,
+        ...safe
+      } = reqDoc;
       sendJson(res, 200, safe);
       return;
     }
@@ -387,12 +444,31 @@ const server = http.createServer(async (req, res) => {
       r.status = 'DONOR_ON_THE_WAY';
       r.acceptedByAnonId = session.anonymousId;
       r.acceptedByEmailHash = session.emailHash;
+      r.acceptedByFcmToken = session.fcmToken || null;
       r.acceptedAt = now;
       r.nextFollowUpAt = getNext730PmUtc(session.timezone, now);
       r.updatedAt = now;
       saveDb(db);
 
-      const { acceptedByEmailHash: _e, ...safe } = r;
+      if (fcmMessaging && r.requesterFcmToken) {
+        await fcmMessaging
+          .send({
+            token: r.requesterFcmToken,
+            notification: {
+              title: 'Donor On The Way',
+              body: `An anonymous ${session.bloodGroup} donor accepted your request (Code ${r.handoffCode}).`,
+            },
+            data: { type: 'DONOR_ON_THE_WAY', requestId: r.id },
+          })
+          .catch(() => {});
+      }
+
+      const {
+        acceptedByEmailHash: _e,
+        requesterFcmToken: _rf,
+        acceptedByFcmToken: _af,
+        ...safe
+      } = r;
       sendJson(res, 200, safe);
       return;
     }
@@ -438,6 +514,24 @@ const server = http.createServer(async (req, res) => {
       db.messages[requestId] = db.messages[requestId] || [];
       db.messages[requestId].push(msg);
       saveDb(db);
+
+      if (fcmMessaging) {
+        const targetToken =
+          senderRole === 'REQUESTER' ? r.acceptedByFcmToken : r.requesterFcmToken;
+        if (targetToken) {
+          await fcmMessaging
+            .send({
+              token: targetToken,
+              notification: {
+                title: `Find Blood · ${senderRole === 'REQUESTER' ? 'Requester' : 'Donor'}`,
+                body: msg.text.slice(0, 180),
+              },
+              data: { type: 'ANONYMOUS_RELAY', requestId, senderRole },
+            })
+            .catch(() => {});
+        }
+      }
+
       sendJson(res, 200, msg);
       return;
     }
@@ -506,6 +600,33 @@ const server = http.createServer(async (req, res) => {
       }
 
       sendJson(res, 200, { cooldownUntil: null, returnedToPool: false });
+      return;
+    }
+
+    if (urlPath === '/reportContent') {
+      const requestId = String(body.requestId || '');
+      const reason = String(body.reason || 'Inappropriate or paid solicitation').slice(0, 200);
+      db.reports = db.reports || [];
+      db.reports.push({
+        id: `rep_${crypto.randomUUID().slice(0, 8)}`,
+        requestId,
+        reporterAnonId: session.anonymousId,
+        reason,
+        createdAt: Date.now(),
+      });
+      saveDb(db);
+      sendJson(res, 200, { reported: true });
+      return;
+    }
+
+    if (urlPath === '/deleteAccount') {
+      const auth = req.headers.authorization || '';
+      const rawToken = auth.slice(7).trim();
+      if (rawToken) {
+        delete db.sessions[hashToken(rawToken)];
+      }
+      saveDb(db);
+      sendJson(res, 200, { deleted: true });
       return;
     }
 

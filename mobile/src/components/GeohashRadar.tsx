@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import MapView, { Circle, Marker, Polygon } from 'react-native-maps';
+import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { useTheme } from '../ThemeContext';
 import { decodeGeohashBounds } from '../core/geohash';
 import { BloodRequest } from '../core/types';
@@ -28,6 +28,10 @@ export const GeohashRadar: React.FC<GeohashRadarProps> = ({
     Platform.OS === 'web' ? 'GRID' : 'MAP'
   );
 
+  const MapWebView = WebView as unknown as React.ComponentType<
+    Record<string, unknown>
+  >;
+
   useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
@@ -47,46 +51,112 @@ export const GeohashRadar: React.FC<GeohashRadarProps> = ({
     return () => loop.stop();
   }, [pulse]);
 
-  const center = useMemo(
-    () => decodeGeohashBounds(centerGeohash5),
-    [centerGeohash5]
-  );
+  const mapHtml = useMemo(() => {
+    const center = decodeGeohashBounds(centerGeohash5);
+    const tileUrl = isDark
+      ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
+      : 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
 
-  const geohashPolygons = useMemo(
-    () =>
-      targetGeohash4Topics.slice(0, 12).map((hash) => {
-        const b = decodeGeohashBounds(hash);
+    const geohashBoxes = targetGeohash4Topics.slice(0, 12).map((h) => {
+      const b = decodeGeohashBounds(h);
+      return {
+        hash: h,
+        bounds: [
+          [b.minLat, b.minLon],
+          [b.maxLat, b.maxLon],
+        ],
+      };
+    });
+
+    const requestPins = requests
+      .filter((r) => r.status === 'WAITING_FOR_DONOR' || r.status === 'DONOR_ON_THE_WAY')
+      .map((r) => {
+        const b = decodeGeohashBounds(r.centerGeohash5);
         return {
-          hash,
-          coords: [
-            { latitude: b.minLat, longitude: b.minLon },
-            { latitude: b.minLat, longitude: b.maxLon },
-            { latitude: b.maxLat, longitude: b.maxLon },
-            { latitude: b.maxLat, longitude: b.minLon },
-          ],
+          id: r.id,
+          bloodGroup: r.bloodGroup,
+          landmark: r.hospitalLandmark,
+          lat: b.lat,
+          lon: b.lon,
         };
-      }),
-    [targetGeohash4Topics]
-  );
+      });
 
-  const activePins = useMemo(
-    () =>
-      requests
-        .filter(
-          (r) => r.status === 'WAITING_FOR_DONOR' || r.status === 'DONOR_ON_THE_WAY'
-        )
-        .map((r) => {
-          const b = decodeGeohashBounds(r.centerGeohash5);
-          return {
-            id: r.id,
-            bloodGroup: r.bloodGroup,
-            landmark: r.hospitalLandmark,
-            latitude: b.lat,
-            longitude: b.lon,
-          };
-        }),
-    [requests]
-  );
+    return `<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    html, body, #map { height: 100%; width: 100%; margin: 0; padding: 0; background: ${colors.bg}; }
+    .leaflet-control-attribution { font-size: 9px !important; opacity: 0.6; }
+    .blood-pin {
+      background: ${colors.crimson};
+      color: #fff;
+      font-family: -apple-system, sans-serif;
+      font-size: 11px;
+      font-weight: 700;
+      border: 2px solid #fff;
+      border-radius: 999px;
+      padding: 3px 7px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <script>
+    const map = L.map('map', { zoomControl: false }).setView([${center.lat}, ${center.lon}], 10);
+    L.tileLayer('${tileUrl}', { maxZoom: 17 }).addTo(map);
+
+    const boxes = ${JSON.stringify(geohashBoxes)};
+    boxes.forEach(function(box) {
+      L.rectangle(box.bounds, {
+        color: '${colors.crimson}',
+        weight: 0.8,
+        opacity: 0.35,
+        fillColor: '${colors.crimson}',
+        fillOpacity: 0.04
+      }).addTo(map);
+    });
+
+    L.circle([${center.lat}, ${center.lon}], {
+      radius: 25000,
+      color: '${colors.crimson}',
+      weight: 1.5,
+      dashArray: '5, 5',
+      fillColor: '${colors.crimson}',
+      fillOpacity: 0.08
+    }).addTo(map);
+
+    L.circleMarker([${center.lat}, ${center.lon}], {
+      radius: 6,
+      color: '#fff',
+      weight: 2,
+      fillColor: '${colors.slate}',
+      fillOpacity: 1
+    }).addTo(map);
+
+    const pins = ${JSON.stringify(requestPins)};
+    pins.forEach(function(pin) {
+      const icon = L.divIcon({
+        className: '',
+        html: '<div class="blood-pin">' + pin.bloodGroup + '</div>',
+        iconSize: [36, 24],
+        iconAnchor: [18, 12]
+      });
+      const m = L.marker([pin.lat, pin.lon], { icon }).addTo(map);
+      m.on('click', function() {
+        if (window.ReactNativeWebView) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({ requestId: pin.id }));
+        }
+      });
+    });
+  </script>
+</body>
+</html>`;
+  }, [centerGeohash5, colors.bg, colors.crimson, colors.slate, isDark, requests, targetGeohash4Topics]);
 
   return (
     <View
@@ -166,50 +236,25 @@ export const GeohashRadar: React.FC<GeohashRadarProps> = ({
             { borderColor: colors.border, backgroundColor: colors.surfaceMuted },
           ]}
         >
-          <MapView
-            style={styles.map}
-            userInterfaceStyle={isDark ? 'dark' : 'light'}
-            showsUserLocation
-            showsMyLocationButton
-            initialRegion={{
-              latitude: center.lat,
-              longitude: center.lon,
-              latitudeDelta: 0.55,
-              longitudeDelta: 0.55,
+          <MapWebView
+            source={{ html: mapHtml }}
+            style={styles.webview}
+            originWhitelist={['*']}
+            javaScriptEnabled
+            domStorageEnabled
+            onMessage={(ev: WebViewMessageEvent) => {
+              try {
+                const payload = JSON.parse(ev.nativeEvent.data) as {
+                  requestId?: string;
+                };
+                if (payload.requestId && onSelectRequest) {
+                  onSelectRequest(payload.requestId);
+                }
+              } catch {
+                // Ignore
+              }
             }}
-          >
-            {geohashPolygons.map((poly) => (
-              <Polygon
-                key={poly.hash}
-                coordinates={poly.coords}
-                strokeColor="rgba(225, 29, 72, 0.35)"
-                fillColor="rgba(225, 29, 72, 0.04)"
-                strokeWidth={1}
-              />
-            ))}
-
-            <Circle
-              center={{ latitude: center.lat, longitude: center.lon }}
-              radius={25000}
-              strokeColor={colors.crimson}
-              fillColor="rgba(225, 29, 72, 0.1)"
-              strokeWidth={1.5}
-            />
-
-            {activePins.map((pin) => (
-              <Marker
-                key={pin.id}
-                coordinate={{ latitude: pin.latitude, longitude: pin.longitude }}
-                title={`${pin.bloodGroup} Needed`}
-                description={pin.landmark}
-                onPress={() => onSelectRequest?.(pin.id)}
-              >
-                <View style={[styles.pinBadge, { backgroundColor: colors.crimson }]}>
-                  <Text style={styles.pinText}>{pin.bloodGroup}</Text>
-                </View>
-              </Marker>
-            ))}
-          </MapView>
+          />
         </View>
       ) : (
         <View style={styles.topicGrid}>
@@ -314,25 +359,13 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   mapContainer: {
-    height: 210,
+    height: 205,
     borderRadius: RADIUS.sm,
     borderWidth: 1,
     overflow: 'hidden',
   },
-  map: {
+  webview: {
     flex: 1,
-  },
-  pinBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-  },
-  pinText: {
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '700',
   },
   topicGrid: {
     flexDirection: 'row',

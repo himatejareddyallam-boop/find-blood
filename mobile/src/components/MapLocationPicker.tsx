@@ -1,5 +1,5 @@
 import * as Location from 'expo-location';
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -9,7 +9,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import MapView, { Circle, MapPressEvent, Marker } from 'react-native-maps';
+import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { useTheme } from '../ThemeContext';
 import { LocalZoneSnapshot, computeZoneFromCoords } from '../services/location';
 import { MapApi, MapPlaceResult } from '../services/mapApi';
@@ -27,16 +27,15 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
   onSelectZone,
 }) => {
   const { colors, isDark } = useTheme();
-  const mapRef = useRef<MapView | null>(null);
+  const webRef = useRef<WebView | null>(null);
+  const MapWebView = WebView as unknown as React.ComponentType<
+    Record<string, unknown> & { ref?: React.Ref<WebView | null> }
+  >;
 
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [locating, setLocating] = useState(false);
   const [results, setResults] = useState<MapPlaceResult[]>([]);
-  const [pinCoords, setPinCoords] = useState({
-    latitude: initialLat,
-    longitude: initialLon,
-  });
   const [pinLabel, setPinLabel] = useState('Tap anywhere on map to point location');
 
   const handleSearch = async () => {
@@ -52,8 +51,6 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
   };
 
   const moveMapPin = (lat: number, lon: number, label?: string) => {
-    const next = { latitude: lat, longitude: lon };
-    setPinCoords(next);
     const zone = computeZoneFromCoords(lat, lon, 'map');
     onSelectZone(zone, label);
     if (label) {
@@ -61,14 +58,8 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
     } else {
       setPinLabel(`Pinned zone #${zone.zoneGeohash5}`);
     }
-    mapRef.current?.animateToRegion(
-      {
-        latitude: lat,
-        longitude: lon,
-        latitudeDelta: 0.12,
-        longitudeDelta: 0.12,
-      },
-      350
+    webRef.current?.injectJavaScript(
+      `window.movePin && window.movePin(${lat}, ${lon}); true;`
     );
   };
 
@@ -93,17 +84,67 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
     }
   };
 
-  const handleMapPoint = async (lat: number, lon: number) => {
-    const zone = computeZoneFromCoords(lat, lon, 'map');
-    setPinCoords({ latitude: lat, longitude: lon });
-    setPinLabel(`Pinned zone #${zone.zoneGeohash5}`);
-    onSelectZone(zone);
-    const label = await MapApi.reverseGeocode(lat, lon);
-    if (label) {
-      setPinLabel(`${label.split(',').slice(0, 2).join(',')} · #${zone.zoneGeohash5}`);
-      onSelectZone(zone, label);
+  const mapHtml = useMemo(() => {
+    const tileUrl = isDark
+      ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
+      : 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+    const accent = colors.crimson;
+
+    return `<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    html, body, #map { height: 100%; width: 100%; margin: 0; padding: 0; background: ${colors.bg}; }
+    .leaflet-control-attribution { font-size: 9px !important; opacity: 0.65; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <script>
+    const map = L.map('map', { zoomControl: true }).setView([${initialLat}, ${initialLon}], 12);
+    L.tileLayer('${tileUrl}', { maxZoom: 18 }).addTo(map);
+
+    let marker = L.circleMarker([${initialLat}, ${initialLon}], {
+      radius: 9,
+      color: '#ffffff',
+      weight: 2.5,
+      fillColor: '${accent}',
+      fillOpacity: 1
+    }).addTo(map);
+
+    let radiusCircle = L.circle([${initialLat}, ${initialLon}], {
+      radius: 25000,
+      color: '${accent}',
+      weight: 1.5,
+      fillColor: '${accent}',
+      fillOpacity: 0.12
+    }).addTo(map);
+
+    function emit(payload) {
+      if (window.ReactNativeWebView) {
+        window.ReactNativeWebView.postMessage(JSON.stringify(payload));
+      }
     }
-  };
+
+    window.movePin = function(lat, lon) {
+      marker.setLatLng([lat, lon]);
+      radiusCircle.setLatLng([lat, lon]);
+      map.setView([lat, lon], 12, { animate: true });
+    };
+
+    map.on('click', function(e) {
+      const { lat, lng } = e.latlng;
+      marker.setLatLng([lat, lng]);
+      radiusCircle.setLatLng([lat, lng]);
+      emit({ lat, lon: lng });
+    });
+  </script>
+</body>
+</html>`;
+  }, [colors.bg, colors.crimson, initialLat, initialLon, isDark]);
 
   return (
     <View style={styles.container}>
@@ -193,50 +234,46 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
         {Platform.OS === 'web' ? (
           <View style={styles.webFallback}>
             <Text style={[styles.webText, { color: colors.textSecondary }]}>
-              Native Maps UI runs on Android/iOS Expo Go. Use search above to
+              Interactive map preview runs on Android/iOS. Use search above to
               pin a location.
             </Text>
           </View>
         ) : (
-          <MapView
-            ref={mapRef}
-            style={styles.map}
-            userInterfaceStyle={isDark ? 'dark' : 'light'}
-            showsUserLocation
-            showsMyLocationButton
-            initialRegion={{
-              latitude: initialLat,
-              longitude: initialLon,
-              latitudeDelta: 0.25,
-              longitudeDelta: 0.25,
+          <MapWebView
+            ref={webRef}
+            source={{ html: mapHtml }}
+            style={styles.webview}
+            originWhitelist={['*']}
+            javaScriptEnabled
+            domStorageEnabled
+            onMessage={async (ev: WebViewMessageEvent) => {
+              try {
+                const payload = JSON.parse(ev.nativeEvent.data) as {
+                  lat: number;
+                  lon: number;
+                };
+                if (typeof payload.lat === 'number' && typeof payload.lon === 'number') {
+                  const zone = computeZoneFromCoords(payload.lat, payload.lon, 'map');
+                  setPinLabel(`Pinned zone #${zone.zoneGeohash5}`);
+                  onSelectZone(zone);
+                  const label = await MapApi.reverseGeocode(payload.lat, payload.lon);
+                  if (label) {
+                    setPinLabel(
+                      `${label.split(',').slice(0, 2).join(',')} · #${zone.zoneGeohash5}`
+                    );
+                    onSelectZone(zone, label);
+                  }
+                }
+              } catch {
+                // Ignore malformed message
+              }
             }}
-            onPress={(e: MapPressEvent) => {
-              const { latitude, longitude } = e.nativeEvent.coordinate;
-              handleMapPoint(latitude, longitude);
-            }}
-          >
-            <Circle
-              center={pinCoords}
-              radius={25000}
-              strokeColor={colors.crimson}
-              fillColor="rgba(225, 29, 72, 0.12)"
-              strokeWidth={1.5}
-            />
-            <Marker
-              coordinate={pinCoords}
-              draggable
-              pinColor={colors.crimson}
-              onDragEnd={(e) => {
-                const { latitude, longitude } = e.nativeEvent.coordinate;
-                handleMapPoint(latitude, longitude);
-              }}
-            />
-          </MapView>
+          />
         )}
       </View>
 
       <Text style={[styles.pinCaption, { color: colors.textSecondary }]}>
-        {pinLabel} · 25 km broadcast circle
+        {pinLabel} · 25 km broadcast circle ({MapApi.getProviderName()})
       </Text>
     </View>
   );
@@ -295,12 +332,12 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   mapFrame: {
-    height: 230,
+    height: 220,
     borderRadius: RADIUS.sm,
     borderWidth: 1,
     overflow: 'hidden',
   },
-  map: {
+  webview: {
     flex: 1,
   },
   webFallback: {

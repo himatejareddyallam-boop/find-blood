@@ -413,7 +413,9 @@ export const FindBloodApi = {
     otpCode: string,
     bloodGroup: BloodGroup,
     zoneGeohash4: string,
-    zoneGeohash5: string
+    zoneGeohash5: string,
+    fcmToken?: string | null,
+    subscribeTopics?: string[]
   ): Promise<AnonymousSession> {
     if (!API_BASE_URL) {
       return simulator.verifyOtp(challengeId, otpCode, bloodGroup, zoneGeohash4, zoneGeohash5);
@@ -426,6 +428,8 @@ export const FindBloodApi = {
       zoneGeohash4,
       zoneGeohash5,
       timezone,
+      fcmToken: fcmToken || null,
+      subscribeTopics: subscribeTopics || [],
     });
     return result.session;
   },
@@ -505,6 +509,28 @@ export const FindBloodApi = {
     return postJson<{ cooldownUntil: number | null; returnedToPool: boolean }>(
       '/respondFollowUp',
       { requestId, outcome },
+      session.anonymousToken
+    );
+  },
+
+  async reportContent(
+    session: AnonymousSession,
+    requestId: string,
+    reason: string
+  ): Promise<void> {
+    if (!API_BASE_URL) return;
+    await postJson<{ reported: boolean }>(
+      '/reportContent',
+      { requestId, reason },
+      session.anonymousToken
+    );
+  },
+
+  async deleteAccount(session: AnonymousSession): Promise<void> {
+    if (!API_BASE_URL) return;
+    await postJson<{ deleted: boolean }>(
+      '/deleteAccount',
+      {},
       session.anonymousToken
     );
   },
