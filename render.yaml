@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: find-blood-api
+    runtime: node
+    rootDir: backend
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: node lib/backend/src/localServer.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: OTP_PEPPER
+        generateValue: true

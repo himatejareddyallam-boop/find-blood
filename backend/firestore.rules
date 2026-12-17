@@ -1,0 +1,10 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Zero direct client access: all operations go through privacy-preserving Cloud Functions
+    // so no client can enumerate tokens, hashes, or active requests.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

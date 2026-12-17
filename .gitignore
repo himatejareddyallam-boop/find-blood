@@ -1,0 +1,13 @@
+node_modules/
+.env
+backend/lib/
+backend/data/
+mobile/.expo/
+mobile/dist/
+mobile/android/.gradle/
+mobile/android/.cxx/
+mobile/android/build/
+mobile/android/app/build/
+*.apk
+*.aab
+*.log
