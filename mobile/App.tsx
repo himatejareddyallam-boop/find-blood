@@ -13,6 +13,7 @@ import {
   detectLocalZone,
 } from './src/services/location';
 import { loadAnonymousSession } from './src/services/storage';
+import { requestNotificationPermission } from './src/services/notifications';
 
 const AppShell: React.FC = () => {
   const { colors, isDark } = useTheme();
@@ -24,6 +25,7 @@ const AppShell: React.FC = () => {
 
   useEffect(() => {
     (async () => {
+      requestNotificationPermission().catch(() => {});
       const [saved, detectedZone] = await Promise.all([
         loadAnonymousSession(),
         detectLocalZone(),

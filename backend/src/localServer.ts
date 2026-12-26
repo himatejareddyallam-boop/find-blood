@@ -1,11 +1,24 @@
 import * as crypto from 'node:crypto';
-import * as fs from 'node:fs';
 import * as http from 'node:http';
-import * as path from 'node:path';
 import * as admin from 'firebase-admin';
 import nodemailer from 'nodemailer';
+import {
+  createDataStore,
+  RequestStatus,
+  StoredMessage,
+  StoredRequest,
+  StoredSession,
+} from './store';
+
+const PORT = Number(process.env.PORT || 5050);
+const OTP_PEPPER = process.env.OTP_PEPPER || 'find-blood-local-pepper';
+const COOLDOWN_MS = 100 * 24 * 60 * 60 * 1000;
+const MAX_FOLLOW_UPS = 3;
+const ANDROID_CHANNEL_ID = 'urgent-blood';
 
 let fcmMessaging: admin.messaging.Messaging | null = null;
+let firestoreEnabled = false;
+
 try {
   const saRaw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
   if (saRaw) {
@@ -14,98 +27,14 @@ try {
       admin.initializeApp({ credential: admin.credential.cert(parsed) });
     }
     fcmMessaging = admin.messaging();
-    console.log('[FindBlood FCM] Firebase Admin Messaging initialized');
+    firestoreEnabled = true;
+    console.log('[FindBlood] Firebase Admin (FCM + Firestore) initialized');
   }
 } catch (err) {
-  console.warn('[FindBlood FCM] Disabled:', (err as Error).message);
+  console.warn('[FindBlood] Firebase Admin disabled:', (err as Error).message);
 }
 
-const PORT = Number(process.env.PORT || 5050);
-const OTP_PEPPER = process.env.OTP_PEPPER || 'find-blood-local-pepper';
-const COOLDOWN_MS = 100 * 24 * 60 * 60 * 1000;
-const MAX_FOLLOW_UPS = 3;
-const DATA_DIR = path.resolve(__dirname, '../../../data');
-const DB_FILE = path.join(DATA_DIR, 'db.json');
-
-type RequestStatus =
-  | 'WAITING_FOR_DONOR'
-  | 'DONOR_ON_THE_WAY'
-  | 'GOT_THE_BLOOD'
-  | 'DIDNT_GET_IT';
-
-interface StoredSession {
-  anonymousId: string;
-  emailHash: string;
-  bloodGroup: string;
-  zoneGeohash4: string;
-  zoneGeohash5: string;
-  timezone: string;
-  fcmToken?: string | null;
-  createdAt: number;
-}
-
-interface StoredRequest {
-  id: string;
-  requesterAnonId: string;
-  requesterFcmToken?: string | null;
-  bloodGroup: string;
-  unitsNeeded: number;
-  hospitalLandmark: string;
-  centerGeohash5: string;
-  targetGeohash4Topics: string[];
-  targetGeohash5Cells: string[];
-  status: RequestStatus;
-  handoffCode: string;
-  acceptedByAnonId: string | null;
-  acceptedByEmailHash: string | null;
-  acceptedByFcmToken?: string | null;
-  acceptedAt: number | null;
-  followUpCount: number;
-  maxFollowUps: number;
-  lastFollowUpAt: number | null;
-  nextFollowUpAt: number | null;
-  createdAt: number;
-  updatedAt: number;
-}
-
-interface StoredMessage {
-  id: string;
-  requestId: string;
-  senderRole: 'REQUESTER' | 'DONOR';
-  text: string;
-  sentAt: number;
-}
-
-interface DbSchema {
-  otpChallenges: Record<string, { emailHash: string; codeHash: string; expiresAt: number }>;
-  sessions: Record<string, StoredSession>;
-  donorCooldowns: Record<string, number>;
-  requests: Record<string, StoredRequest>;
-  messages: Record<string, StoredMessage[]>;
-  reports?: Array<{ id: string; requestId: string; reporterAnonId: string; reason: string; createdAt: number }>;
-}
-
-function loadDb(): DbSchema {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(DB_FILE)) {
-    const initial: DbSchema = {
-      otpChallenges: {},
-      sessions: {},
-      donorCooldowns: {},
-      requests: {},
-      messages: {},
-    };
-    fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2));
-    return initial;
-  }
-  return JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) as DbSchema;
-}
-
-function saveDb(db: DbSchema): void {
-  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
-}
+const store = createDataStore(firestoreEnabled);
 
 function hmacEmail(email: string): string {
   return crypto
@@ -155,47 +84,76 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.end(JSON.stringify(payload));
 }
 
-function requireAuth(db: DbSchema, req: http.IncomingMessage): StoredSession {
+async function requireAuth(req: http.IncomingMessage): Promise<StoredSession> {
   const auth = req.headers.authorization || '';
   if (!auth.startsWith('Bearer ')) {
     throw new Error('Missing anonymous bearer token');
   }
   const token = auth.slice(7).trim();
-  const session = db.sessions[hashToken(token)];
+  const session = await store.getSession(hashToken(token));
   if (!session) {
     throw new Error('Invalid or expired anonymous token');
   }
   return session;
 }
 
-function runFollowUpSweep(): void {
-  const db = loadDb();
-  const now = Date.now();
-  let changed = false;
+function sanitizeRequest(r: StoredRequest) {
+  const {
+    acceptedByEmailHash: _e,
+    requesterFcmToken: _rf,
+    acceptedByFcmToken: _af,
+    ...safe
+  } = r;
+  return safe;
+}
 
-  for (const r of Object.values(db.requests)) {
-    if (r.status !== 'DONOR_ON_THE_WAY' || !r.nextFollowUpAt || r.nextFollowUpAt > now) {
-      continue;
-    }
+async function runFollowUpSweep(): Promise<void> {
+  const now = Date.now();
+  const due = await store.listDueFollowUpRequests(now);
+
+  for (const r of due) {
     if (r.followUpCount >= MAX_FOLLOW_UPS) {
       r.status = 'WAITING_FOR_DONOR';
       r.acceptedByAnonId = null;
       r.acceptedByEmailHash = null;
+      r.acceptedByFcmToken = null;
       r.acceptedAt = null;
       r.followUpCount = 0;
       r.nextFollowUpAt = null;
       r.updatedAt = now;
-      changed = true;
+      await store.saveRequest(r);
     } else {
       r.followUpCount += 1;
       r.lastFollowUpAt = now;
       r.nextFollowUpAt = now + 24 * 60 * 60 * 1000;
       r.updatedAt = now;
-      changed = true;
+      await store.saveRequest(r);
+
+      if (fcmMessaging && r.acceptedByFcmToken) {
+        await fcmMessaging
+          .send({
+            token: r.acceptedByFcmToken,
+            notification: {
+              title: `Find Blood · Day ${r.followUpCount}/3 Check-In`,
+              body: `Did you donate at ${r.hospitalLandmark}? Confirm to start your 100-day cooldown.`,
+            },
+            android: {
+              priority: 'high',
+              notification: {
+                channelId: ANDROID_CHANNEL_ID,
+                sound: 'default',
+              },
+            },
+            data: {
+              type: 'FOLLOW_UP_730PM',
+              requestId: r.id,
+              dayNumber: String(r.followUpCount),
+            },
+          })
+          .catch(() => {});
+      }
     }
   }
-
-  if (changed) saveDb(db);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -207,7 +165,12 @@ const server = http.createServer(async (req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
 
   if (req.method === 'GET' && urlPath === '/health') {
-    sendJson(res, 200, { ok: true, service: 'find-blood-local-api' });
+    sendJson(res, 200, {
+      ok: true,
+      service: 'find-blood-api',
+      storage: store.isFirestore() ? 'firestore' : 'local-json',
+      fcm: Boolean(fcmMessaging),
+    });
     return;
   }
 
@@ -218,7 +181,6 @@ const server = http.createServer(async (req, res) => {
 
   try {
     const body = await readJsonBody(req);
-    const db = loadDb();
 
     if (urlPath === '/requestEmailOtp') {
       const email = String(body.email || '').trim().toLowerCase();
@@ -229,12 +191,11 @@ const server = http.createServer(async (req, res) => {
       const emailHash = hmacEmail(email);
       const code = String(crypto.randomInt(100000, 999999));
       const challengeId = `chl_${crypto.randomUUID()}`;
-      db.otpChallenges[challengeId] = {
+      await store.saveOtpChallenge(challengeId, {
         emailHash,
         codeHash: hashToken(code),
         expiresAt: Date.now() + 10 * 60 * 1000,
-      };
-      saveDb(db);
+      });
 
       let sentViaSmtp = false;
       if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
@@ -264,16 +225,16 @@ const server = http.createServer(async (req, res) => {
     if (urlPath === '/verifyEmailOtp') {
       const challengeId = String(body.challengeId || '');
       const otpCode = String(body.otpCode || '').trim();
-      const entry = db.otpChallenges[challengeId];
+      const entry = await store.getOtpChallenge(challengeId);
       if (!entry || Date.now() > entry.expiresAt || entry.codeHash !== hashToken(otpCode)) {
         sendJson(res, 400, { error: 'Invalid or expired OTP code' });
         return;
       }
-      delete db.otpChallenges[challengeId];
+      await store.deleteOtpChallenge(challengeId);
 
       const anonymousToken = `anon_tok_${crypto.randomUUID()}`;
       const anonymousId = entry.emailHash.slice(0, 16);
-      const cooldownUntil = db.donorCooldowns[entry.emailHash] ?? null;
+      const cooldownUntil = await store.getCooldown(entry.emailHash);
 
       const stored: StoredSession = {
         anonymousId,
@@ -285,10 +246,8 @@ const server = http.createServer(async (req, res) => {
         fcmToken: body.fcmToken ? String(body.fcmToken) : null,
         createdAt: Date.now(),
       };
-      db.sessions[hashToken(anonymousToken)] = stored;
-      saveDb(db);
+      await store.saveSession(hashToken(anonymousToken), stored);
 
-      // Subscribe donor's device token to their 25km geohash4 topics
       if (fcmMessaging && stored.fcmToken && Array.isArray(body.subscribeTopics)) {
         const topics = (body.subscribeTopics as unknown[]).map(String).slice(0, 15);
         await Promise.allSettled(
@@ -311,31 +270,29 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const session = requireAuth(db, req);
+    const session = await requireAuth(req);
 
     if (urlPath === '/getZoneRequests') {
       const zone4 = String(body.zoneGeohash4 || session.zoneGeohash4);
-      const requests = Object.values(db.requests)
-        .filter(
-          (r) =>
-            r.requesterAnonId === session.anonymousId ||
-            r.acceptedByAnonId === session.anonymousId ||
-            r.targetGeohash4Topics.includes(zone4)
-        )
-        .map(({ acceptedByEmailHash: _e, ...safe }) => safe)
+      const rawRequests = await store.listRequestsForUser(session.anonymousId, zone4);
+      const requests = rawRequests
+        .map(sanitizeRequest)
         .sort((a, b) => b.createdAt - a.createdAt);
 
       const messagesByRequest: Record<string, StoredMessage[]> = {};
-      for (const r of requests) {
-        if (
-          r.requesterAnonId === session.anonymousId ||
-          r.acceptedByAnonId === session.anonymousId
-        ) {
-          messagesByRequest[r.id] = db.messages[r.id] || [];
-        }
-      }
+      await Promise.all(
+        rawRequests
+          .filter(
+            (r) =>
+              r.requesterAnonId === session.anonymousId ||
+              r.acceptedByAnonId === session.anonymousId
+          )
+          .map(async (r) => {
+            messagesByRequest[r.id] = await store.listMessages(r.id);
+          })
+      );
 
-      const dueFollowUpReq = Object.values(db.requests).find(
+      const dueFollowUpReq = rawRequests.find(
         (r) =>
           r.acceptedByAnonId === session.anonymousId &&
           r.status === 'DONOR_ON_THE_WAY' &&
@@ -390,9 +347,7 @@ const server = http.createServer(async (req, res) => {
         createdAt: now,
         updatedAt: now,
       };
-      db.requests[id] = reqDoc;
-      db.messages[id] = [];
-      saveDb(db);
+      await store.saveRequest(reqDoc);
 
       if (fcmMessaging) {
         const topics = reqDoc.targetGeohash4Topics.slice(0, 15);
@@ -403,6 +358,13 @@ const server = http.createServer(async (req, res) => {
               notification: {
                 title: `Urgent ${reqDoc.bloodGroup} Blood Needed`,
                 body: `${reqDoc.hospitalLandmark} · Zone #${reqDoc.centerGeohash5}`,
+              },
+              android: {
+                priority: 'high',
+                notification: {
+                  channelId: ANDROID_CHANNEL_ID,
+                  sound: 'default',
+                },
               },
               data: {
                 type: 'NEW_BLOOD_REQUEST',
@@ -415,23 +377,17 @@ const server = http.createServer(async (req, res) => {
         );
       }
 
-      const {
-        acceptedByEmailHash: _e,
-        requesterFcmToken: _rf,
-        acceptedByFcmToken: _af,
-        ...safe
-      } = reqDoc;
-      sendJson(res, 200, safe);
+      sendJson(res, 200, sanitizeRequest(reqDoc));
       return;
     }
 
     if (urlPath === '/acceptBloodRequest') {
-      const cooldownUntil = db.donorCooldowns[session.emailHash];
+      const cooldownUntil = await store.getCooldown(session.emailHash);
       if (cooldownUntil && cooldownUntil > Date.now()) {
         sendJson(res, 403, { error: 'Donor is in 100-day recovery cooldown' });
         return;
       }
-      const r = db.requests[String(body.requestId || '')];
+      const r = await store.getRequest(String(body.requestId || ''));
       if (!r) {
         sendJson(res, 404, { error: 'Request not found' });
         return;
@@ -448,7 +404,7 @@ const server = http.createServer(async (req, res) => {
       r.acceptedAt = now;
       r.nextFollowUpAt = getNext730PmUtc(session.timezone, now);
       r.updatedAt = now;
-      saveDb(db);
+      await store.saveRequest(r);
 
       if (fcmMessaging && r.requesterFcmToken) {
         await fcmMessaging
@@ -458,23 +414,24 @@ const server = http.createServer(async (req, res) => {
               title: 'Donor On The Way',
               body: `An anonymous ${session.bloodGroup} donor accepted your request (Code ${r.handoffCode}).`,
             },
+            android: {
+              priority: 'high',
+              notification: {
+                channelId: ANDROID_CHANNEL_ID,
+                sound: 'default',
+              },
+            },
             data: { type: 'DONOR_ON_THE_WAY', requestId: r.id },
           })
           .catch(() => {});
       }
 
-      const {
-        acceptedByEmailHash: _e,
-        requesterFcmToken: _rf,
-        acceptedByFcmToken: _af,
-        ...safe
-      } = r;
-      sendJson(res, 200, safe);
+      sendJson(res, 200, sanitizeRequest(r));
       return;
     }
 
     if (urlPath === '/updateRequestStatus') {
-      const r = db.requests[String(body.requestId || '')];
+      const r = await store.getRequest(String(body.requestId || ''));
       if (!r) {
         sendJson(res, 404, { error: 'Request not found' });
         return;
@@ -489,16 +446,14 @@ const server = http.createServer(async (req, res) => {
       if (status === 'GOT_THE_BLOOD' || status === 'DIDNT_GET_IT') {
         r.nextFollowUpAt = null;
       }
-      saveDb(db);
-
-      const { acceptedByEmailHash: _e, ...safe } = r;
-      sendJson(res, 200, safe);
+      await store.saveRequest(r);
+      sendJson(res, 200, sanitizeRequest(r));
       return;
     }
 
     if (urlPath === '/sendAnonymousRelay') {
       const requestId = String(body.requestId || '');
-      const r = db.requests[requestId];
+      const r = await store.getRequest(requestId);
       if (!r) {
         sendJson(res, 404, { error: 'Request not found' });
         return;
@@ -511,9 +466,7 @@ const server = http.createServer(async (req, res) => {
         text: String(body.text || '').trim(),
         sentAt: Date.now(),
       };
-      db.messages[requestId] = db.messages[requestId] || [];
-      db.messages[requestId].push(msg);
-      saveDb(db);
+      await store.addMessage(msg);
 
       if (fcmMessaging) {
         const targetToken =
@@ -526,6 +479,13 @@ const server = http.createServer(async (req, res) => {
                 title: `Find Blood · ${senderRole === 'REQUESTER' ? 'Requester' : 'Donor'}`,
                 body: msg.text.slice(0, 180),
               },
+              android: {
+                priority: 'high',
+                notification: {
+                  channelId: ANDROID_CHANNEL_ID,
+                  sound: 'default',
+                },
+              },
               data: { type: 'ANONYMOUS_RELAY', requestId, senderRole },
             })
             .catch(() => {});
@@ -537,7 +497,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (urlPath === '/triggerFollowUp') {
-      const r = db.requests[String(body.requestId || '')];
+      const r = await store.getRequest(String(body.requestId || ''));
       if (!r || r.status !== 'DONOR_ON_THE_WAY') {
         sendJson(res, 200, { prompt: null });
         return;
@@ -546,18 +506,19 @@ const server = http.createServer(async (req, res) => {
         r.status = 'WAITING_FOR_DONOR';
         r.acceptedByAnonId = null;
         r.acceptedByEmailHash = null;
+        r.acceptedByFcmToken = null;
         r.acceptedAt = null;
         r.followUpCount = 0;
         r.nextFollowUpAt = null;
         r.updatedAt = Date.now();
-        saveDb(db);
+        await store.saveRequest(r);
         sendJson(res, 200, { prompt: null });
         return;
       }
       r.followUpCount += 1;
       r.lastFollowUpAt = Date.now();
       r.updatedAt = Date.now();
-      saveDb(db);
+      await store.saveRequest(r);
       sendJson(res, 200, {
         prompt: {
           requestId: r.id,
@@ -571,17 +532,17 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (urlPath === '/respondFollowUp') {
-      const r = db.requests[String(body.requestId || '')];
+      const r = await store.getRequest(String(body.requestId || ''));
       const outcome = String(body.outcome || '');
       if (outcome === 'CONFIRMED_DONATION') {
         const cooldownUntil = Date.now() + COOLDOWN_MS;
-        db.donorCooldowns[session.emailHash] = cooldownUntil;
+        await store.setCooldown(session.emailHash, cooldownUntil);
         if (r) {
           r.status = 'GOT_THE_BLOOD';
           r.nextFollowUpAt = null;
           r.updatedAt = Date.now();
+          await store.saveRequest(r);
         }
-        saveDb(db);
         sendJson(res, 200, { cooldownUntil, returnedToPool: false });
         return;
       }
@@ -590,11 +551,12 @@ const server = http.createServer(async (req, res) => {
         r.status = 'WAITING_FOR_DONOR';
         r.acceptedByAnonId = null;
         r.acceptedByEmailHash = null;
+        r.acceptedByFcmToken = null;
         r.acceptedAt = null;
         r.followUpCount = 0;
         r.nextFollowUpAt = null;
         r.updatedAt = Date.now();
-        saveDb(db);
+        await store.saveRequest(r);
         sendJson(res, 200, { cooldownUntil: null, returnedToPool: true });
         return;
       }
@@ -606,15 +568,13 @@ const server = http.createServer(async (req, res) => {
     if (urlPath === '/reportContent') {
       const requestId = String(body.requestId || '');
       const reason = String(body.reason || 'Inappropriate or paid solicitation').slice(0, 200);
-      db.reports = db.reports || [];
-      db.reports.push({
+      await store.addReport({
         id: `rep_${crypto.randomUUID().slice(0, 8)}`,
         requestId,
         reporterAnonId: session.anonymousId,
         reason,
         createdAt: Date.now(),
       });
-      saveDb(db);
       sendJson(res, 200, { reported: true });
       return;
     }
@@ -623,21 +583,24 @@ const server = http.createServer(async (req, res) => {
       const auth = req.headers.authorization || '';
       const rawToken = auth.slice(7).trim();
       if (rawToken) {
-        delete db.sessions[hashToken(rawToken)];
+        await store.deleteSession(hashToken(rawToken));
       }
-      saveDb(db);
       sendJson(res, 200, { deleted: true });
       return;
     }
 
     sendJson(res, 404, { error: 'Unknown endpoint' });
   } catch (err) {
-    sendJson(res, 400, { error: (err as Error).message });
+    const msg = (err as Error).message;
+    const status = msg.toLowerCase().includes('anonymous token') ? 401 : 400;
+    sendJson(res, status, { error: msg });
   }
 });
 
-setInterval(runFollowUpSweep, 60 * 1000);
+setInterval(() => {
+  runFollowUpSweep().catch(() => {});
+}, 60 * 1000);
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Find Blood Local API listening on http://0.0.0.0:${PORT}`);
+  console.log(`Find Blood API listening on http://0.0.0.0:${PORT} (storage=${store.isFirestore() ? 'firestore' : 'local-json'})`);
 });

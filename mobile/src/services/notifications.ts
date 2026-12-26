@@ -2,6 +2,8 @@ import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import { BloodGroup } from '../core/types';
 
+export const URGENT_CHANNEL_ID = 'urgent-blood';
+
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowAlert: true,
@@ -12,8 +14,26 @@ Notifications.setNotificationHandler({
   }),
 });
 
+/**
+ * Ensures an Android MAX-importance notification channel exists so alerts
+ * appear as heads-up popup banners rather than silent tray icons.
+ */
+export async function ensureAndroidPopupChannel(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  await Notifications.setNotificationChannelAsync(URGENT_CHANNEL_ID, {
+    name: 'Urgent Blood Alerts',
+    importance: Notifications.AndroidImportance.MAX,
+    vibrationPattern: [0, 250, 250, 250],
+    lightColor: '#E11D48',
+    sound: 'default',
+    enableVibrate: true,
+    showBadge: true,
+  });
+}
+
 export async function requestNotificationPermission(): Promise<boolean> {
   if (Platform.OS === 'web') return false;
+  await ensureAndroidPopupChannel();
   const { status: existing } = await Notifications.getPermissionsAsync();
   if (existing === 'granted') return true;
   const { status } = await Notifications.requestPermissionsAsync();
@@ -66,6 +86,7 @@ export async function scheduleDaily730PmFollowUps(
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DATE,
         date: triggerDate,
+        channelId: Platform.OS === 'android' ? URGENT_CHANNEL_ID : undefined,
       },
     });
   }
@@ -91,7 +112,13 @@ export async function notifyImmediate(
   const granted = await requestNotificationPermission();
   if (!granted) return;
   await Notifications.scheduleNotificationAsync({
-    content: { title, body, data },
-    trigger: null,
+    content: {
+      title,
+      body,
+      sound: 'default',
+      data,
+    },
+    trigger:
+      Platform.OS === 'android' ? { channelId: URGENT_CHANNEL_ID } : null,
   });
 }
