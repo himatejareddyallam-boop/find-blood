@@ -197,27 +197,57 @@ const server = http.createServer(async (req, res) => {
         expiresAt: Date.now() + 10 * 60 * 1000,
       });
 
-      let sentViaSmtp = false;
+      let sentViaEmail = false;
+      const htmlBody = `
+        <div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:460px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:14px;">
+          <h2 style="margin:0 0 8px;color:#e11d48;">Find Blood</h2>
+          <p style="margin:0 0 16px;color:#374151;font-size:14px;">Use this one-time passcode to generate your anonymous token:</p>
+          <div style="font-size:28px;font-weight:700;letter-spacing:6px;padding:14px 18px;background:#fff1f2;color:#e11d48;border-radius:10px;text-align:center;">${code}</div>
+          <p style="margin:16px 0 0;color:#6b7280;font-size:12px;">Expires in 10 minutes. We never store your email address.</p>
+        </div>
+      `;
+
       if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+        const port = Number(process.env.SMTP_PORT || 587);
         const transporter = nodemailer.createTransport({
           host: process.env.SMTP_HOST,
-          port: Number(process.env.SMTP_PORT || 587),
+          port,
+          secure: port === 465,
           auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
         });
         await transporter.sendMail({
-          from: process.env.SMTP_FROM || process.env.SMTP_USER,
+          from: process.env.SMTP_FROM || `Find Blood <${process.env.SMTP_USER}>`,
           to: email,
-          subject: 'Your Find Blood One-Time Passcode',
-          text: `Your verification code is ${code}. It expires in 10 minutes. We do not store your email.`,
+          subject: `${code} is your Find Blood verification code`,
+          text: `Your Find Blood verification code is ${code}. It expires in 10 minutes. We do not store your email.`,
+          html: htmlBody,
         });
-        sentViaSmtp = true;
+        sentViaEmail = true;
+      } else if (process.env.RESEND_API_KEY) {
+        const rRes = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+          },
+          body: JSON.stringify({
+            from: process.env.SMTP_FROM || 'Find Blood <onboarding@resend.dev>',
+            to: [email],
+            subject: `${code} is your Find Blood verification code`,
+            html: htmlBody,
+          }),
+        });
+        if (!rRes.ok) {
+          throw new Error(`Email provider error (${rRes.status})`);
+        }
+        sentViaEmail = true;
       } else {
         console.log(`[FindBlood OTP] EmailHash=${emailHash.slice(0, 12)}... Code=${code}`);
       }
 
       sendJson(res, 200, {
         challengeId,
-        ...(sentViaSmtp ? {} : { demoOtpCode: code }),
+        ...(sentViaEmail ? {} : { demoOtpCode: code }),
       });
       return;
     }
