@@ -207,21 +207,26 @@ const server = http.createServer(async (req, res) => {
         </div>
       `;
 
-      if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
-        const port = Number(process.env.SMTP_PORT || 587);
-        const transporter = nodemailer.createTransport({
-          host: process.env.SMTP_HOST,
-          port,
-          secure: port === 465,
-          auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+      if (process.env.BREVO_API_KEY) {
+        const bRes = await fetch('https://api.brevo.com/v3/smtp/email', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'api-key': process.env.BREVO_API_KEY,
+          },
+          body: JSON.stringify({
+            sender: {
+              name: 'Find Blood',
+              email: process.env.SMTP_USER || 'no-reply@findblood.app',
+            },
+            to: [{ email }],
+            subject: `${code} is your Find Blood verification code`,
+            htmlContent: htmlBody,
+          }),
         });
-        await transporter.sendMail({
-          from: process.env.SMTP_FROM || `Find Blood <${process.env.SMTP_USER}>`,
-          to: email,
-          subject: `${code} is your Find Blood verification code`,
-          text: `Your Find Blood verification code is ${code}. It expires in 10 minutes. We do not store your email.`,
-          html: htmlBody,
-        });
+        if (!bRes.ok) {
+          throw new Error(`Brevo email error (${bRes.status})`);
+        }
         sentViaEmail = true;
       } else if (process.env.RESEND_API_KEY) {
         const rRes = await fetch('https://api.resend.com/emails', {
@@ -241,6 +246,29 @@ const server = http.createServer(async (req, res) => {
           throw new Error(`Email provider error (${rRes.status})`);
         }
         sentViaEmail = true;
+      } else if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+        try {
+          const port = Number(process.env.SMTP_PORT || 587);
+          const transporter = nodemailer.createTransport({
+            host: process.env.SMTP_HOST,
+            port,
+            secure: port === 465,
+            connectionTimeout: 6000,
+            greetingTimeout: 6000,
+            socketTimeout: 6000,
+            auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+          });
+          await transporter.sendMail({
+            from: process.env.SMTP_FROM || `Find Blood <${process.env.SMTP_USER}>`,
+            to: email,
+            subject: `${code} is your Find Blood verification code`,
+            text: `Your Find Blood verification code is ${code}. It expires in 10 minutes. We do not store your email.`,
+            html: htmlBody,
+          });
+          sentViaEmail = true;
+        } catch (smtpErr) {
+          console.warn('[FindBlood OTP] SMTP failed/blocked:', (smtpErr as Error).message);
+        }
       } else {
         console.log(`[FindBlood OTP] EmailHash=${emailHash.slice(0, 12)}... Code=${code}`);
       }
