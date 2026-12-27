@@ -207,17 +207,18 @@ const server = http.createServer(async (req, res) => {
         </div>
       `;
 
-      if (process.env.BREVO_API_KEY) {
+      if (process.env.BREVO_API_KEY?.trim()) {
+        const brevoKey = process.env.BREVO_API_KEY.trim();
         const bRes = await fetch('https://api.brevo.com/v3/smtp/email', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'api-key': process.env.BREVO_API_KEY,
+            'api-key': brevoKey,
           },
           body: JSON.stringify({
             sender: {
               name: 'Find Blood',
-              email: process.env.SMTP_USER || 'no-reply@findblood.app',
+              email: process.env.SMTP_USER?.trim() || 'no-reply@findblood.app',
             },
             to: [{ email }],
             subject: `${code} is your Find Blood verification code`,
@@ -225,7 +226,8 @@ const server = http.createServer(async (req, res) => {
           }),
         });
         if (!bRes.ok) {
-          throw new Error(`Brevo email error (${bRes.status})`);
+          const detail = await bRes.text().catch(() => '');
+          throw new Error(`Brevo email error (${bRes.status}): ${detail.slice(0, 120)}`);
         }
         sentViaEmail = true;
       } else if (process.env.RESEND_API_KEY) {
