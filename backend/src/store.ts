@@ -11,6 +11,7 @@ export type RequestStatus =
 export interface StoredSession {
   anonymousId: string;
   emailHash: string;
+  displayName?: string;
   bloodGroup: string;
   zoneGeohash4: string;
   zoneGeohash5: string;

@@ -315,6 +315,7 @@ const server = http.createServer(async (req, res) => {
       const stored: StoredSession = {
         anonymousId,
         emailHash: entry.emailHash,
+        displayName: body.displayName ? String(body.displayName).trim().slice(0, 60) : '',
         bloodGroup: String(body.bloodGroup || 'O-'),
         zoneGeohash4: String(body.zoneGeohash4 || ''),
         zoneGeohash5: String(body.zoneGeohash5 || ''),
@@ -345,6 +346,7 @@ const server = http.createServer(async (req, res) => {
         session: {
           anonymousToken,
           anonymousId,
+          displayName: stored.displayName,
           bloodGroup: stored.bloodGroup,
           zoneGeohash4: stored.zoneGeohash4,
           zoneGeohash5: stored.zoneGeohash5,

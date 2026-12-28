@@ -110,7 +110,7 @@ export const ProfileSection: React.FC<ProfileSectionProps> = ({
         <View style={styles.rowBetween}>
           <View>
             <Text style={[styles.title, { color: colors.text }]}>
-              Anonymous Profile
+              {session.displayName ? session.displayName : 'Anonymous Profile'}
             </Text>
             <Text style={[styles.sub, { color: colors.textSecondary }]}>
               ID: {session.anonymousId} · Joined {joinedDate}

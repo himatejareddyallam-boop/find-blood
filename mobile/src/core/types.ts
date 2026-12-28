@@ -14,6 +14,8 @@ export interface AnonymousSession {
   anonymousToken: string;
   /** Non-reversible salted hash of email (used only for 100-day cooldown enforcement) */
   anonymousId: string;
+  /** User's display name or nickname */
+  displayName?: string;
   /** User's selected blood group */
   bloodGroup: BloodGroup;
   /** Coarse precision-4 geohash for FCM topic subscription (never exact GPS) */

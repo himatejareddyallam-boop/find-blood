@@ -163,6 +163,7 @@ class DecentralizedSimulator {
     const session: AnonymousSession = {
       anonymousToken: `anon_tok_${Crypto.randomUUID()}`,
       anonymousId: entry.emailHash.slice(0, 16),
+      displayName: '',
       bloodGroup,
       zoneGeohash4,
       zoneGeohash5,
@@ -428,15 +429,18 @@ export const FindBloodApi = {
     zoneGeohash4: string,
     zoneGeohash5: string,
     fcmToken?: string | null,
-    subscribeTopics?: string[]
+    subscribeTopics?: string[],
+    displayName?: string
   ): Promise<AnonymousSession> {
     if (!API_BASE_URL) {
-      return simulator.verifyOtp(challengeId, otpCode, bloodGroup, zoneGeohash4, zoneGeohash5);
+      const sim = await simulator.verifyOtp(challengeId, otpCode, bloodGroup, zoneGeohash4, zoneGeohash5);
+      return { ...sim, displayName: displayName?.trim() || '' };
     }
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     const result = await postJson<VerifyOtpResult>('/verifyEmailOtp', {
       challengeId,
       otpCode,
+      displayName: displayName?.trim() || '',
       bloodGroup,
       zoneGeohash4,
       zoneGeohash5,

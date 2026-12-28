@@ -34,6 +34,7 @@ interface AuthScreenProps {
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const { colors } = useTheme();
+  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [bloodGroup, setBloodGroup] = useState<BloodGroup>('O-');
   const [zone, setZone] = useState<LocalZoneSnapshot | null>(null);
@@ -52,6 +53,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
   const handleRequestOtp = async () => {
     setError(null);
+    if (name.trim().length < 2) {
+      setError('Please enter your name (at least 2 characters).');
+      return;
+    }
     if (!acceptedTerms) {
       setError('Please accept the Terms, Privacy & Safety notice to continue.');
       return;
@@ -91,7 +96,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
         zone.zoneGeohash4,
         zone.zoneGeohash5,
         fcmToken,
-        zone.targetGeohash4Topics
+        zone.targetGeohash4Topics,
+        name.trim()
       );
       await saveAnonymousSession(session);
       onAuthenticated(session, zone);
@@ -143,6 +149,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 verification, an anonymous local token is generated and no
                 personal data is stored.
               </Text>
+
+              <Text style={[styles.label, { color: colors.slate }]}>
+                Your Name
+              </Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: colors.bg,
+                    borderColor: colors.border,
+                    color: colors.text,
+                  },
+                ]}
+                placeholder="Enter your name"
+                placeholderTextColor={colors.textMuted}
+                autoCapitalize="words"
+                value={name}
+                onChangeText={setName}
+              />
 
               <Text style={[styles.label, { color: colors.slate }]}>
                 Email Address
