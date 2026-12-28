@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   LayoutAnimation,
   Linking,
@@ -82,6 +83,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [coordPaste, setCoordPaste] = useState('');
   const [coordLat, setCoordLat] = useState('');
   const [coordLon, setCoordLon] = useState('');
+  const [resolvingLink, setResolvingLink] = useState(false);
 
   const [selectedChatReqId, setSelectedChatReqId] = useState<string | null>(null);
 
@@ -208,6 +210,37 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       setRequestZone(fresh);
     } finally {
       setDetectingGps(false);
+    }
+  };
+
+  const handleCoordPasteChange = async (txt: string) => {
+    setCoordPaste(txt);
+    const parsed = parseCoordinatesInput(txt);
+    if (parsed) {
+      setCoordLat(String(parsed.lat));
+      setCoordLon(String(parsed.lon));
+      setRequestZone(computeZoneFromCoords(parsed.lat, parsed.lon, 'map'));
+      return;
+    }
+    const urlMatch = txt.match(/https?:\/\/\S+/i);
+    if (urlMatch && !resolvingLink) {
+      setResolvingLink(true);
+      try {
+        const res = await FindBloodApi.resolveMapLink(urlMatch[0]);
+        setCoordLat(String(res.lat));
+        setCoordLon(String(res.lon));
+        setRequestZone(computeZoneFromCoords(res.lat, res.lon, 'map'));
+        if (res.label && !landmark.trim()) {
+          setLandmark(res.label.split(',').slice(0, 2).join(','));
+        }
+      } catch (e) {
+        Alert.alert(
+          'Link Error',
+          e instanceof Error ? e.message : 'Unable to resolve Google Maps link'
+        );
+      } finally {
+        setResolvingLink(false);
+      }
     }
   };
 
@@ -1073,18 +1106,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     placeholder="Paste '17.4486, 78.3816' or Maps link..."
                     placeholderTextColor={colors.textMuted}
                     value={coordPaste}
-                    onChangeText={(txt) => {
-                      setCoordPaste(txt);
-                      const parsed = parseCoordinatesInput(txt);
-                      if (parsed) {
-                        setCoordLat(String(parsed.lat));
-                        setCoordLon(String(parsed.lon));
-                        setRequestZone(
-                          computeZoneFromCoords(parsed.lat, parsed.lon, 'map')
-                        );
-                      }
-                    }}
+                    onChangeText={handleCoordPasteChange}
                   />
+                  {resolvingLink && (
+                    <View style={styles.resolvingRow}>
+                      <ActivityIndicator size="small" color={colors.crimson} />
+                      <Text style={[styles.coordsHint, { color: colors.textSecondary, marginBottom: 0 }]}>
+                        Resolving exact location from Google Maps link...
+                      </Text>
+                    </View>
+                  )}
                   <View style={styles.latLonRow}>
                     <TextInput
                       style={[
@@ -1465,6 +1496,12 @@ const styles = StyleSheet.create({
   latLonRow: {
     flexDirection: 'row',
     gap: 8,
+  },
+  resolvingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
   },
   chatBox: {
     maxHeight: 200,

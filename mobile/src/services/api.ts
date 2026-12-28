@@ -573,4 +573,16 @@ export const FindBloodApi = {
       session.anonymousToken
     );
   },
+
+  async resolveMapLink(
+    url: string
+  ): Promise<{ lat: number; lon: number; label?: string; finalUrl?: string }> {
+    if (!API_BASE_URL) {
+      throw new Error('Link resolution requires live backend.');
+    }
+    return postJson<{ lat: number; lon: number; label?: string; finalUrl?: string }>(
+      '/resolveMapLink',
+      { url }
+    );
+  },
 };

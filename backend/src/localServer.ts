@@ -358,6 +358,74 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (urlPath === '/resolveMapLink') {
+      const rawUrl = String(body.url || '').trim();
+      if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
+        sendJson(res, 400, { error: 'Valid Google Maps URL is required' });
+        return;
+      }
+
+      const resp = await fetch(rawUrl, {
+        redirect: 'follow',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        },
+      });
+      const finalUrl = resp.url || rawUrl;
+      const html = await resp.text();
+
+      let lat: number | null = null;
+      let lon: number | null = null;
+
+      const patterns = [
+        /@(-?\d{1,2}\.\d{4,}),(-?\d{1,3}\.\d{4,})/,
+        /!3d(-?\d{1,2}\.\d{4,})!4d(-?\d{1,3}\.\d{4,})/,
+        /[?&](?:q|ll|center)=(-?\d{1,2}\.\d{4,})(?:%2C|,)(-?\d{1,3}\.\d{4,})/i,
+      ];
+
+      for (const source of [finalUrl, html]) {
+        for (const pat of patterns) {
+          const m = source.match(pat);
+          if (m) {
+            const pLat = parseFloat(m[1]);
+            const pLon = parseFloat(m[2]);
+            if (
+              !Number.isNaN(pLat) &&
+              !Number.isNaN(pLon) &&
+              pLat >= -90 &&
+              pLat <= 90 &&
+              pLon >= -180 &&
+              pLon <= 180
+            ) {
+              lat = pLat;
+              lon = pLon;
+              break;
+            }
+          }
+        }
+        if (lat !== null && lon !== null) break;
+      }
+
+      let label: string | undefined;
+      const placeMatch = finalUrl.match(/\/maps\/place\/([^/]+)/);
+      if (placeMatch?.[1]) {
+        label = decodeURIComponent(placeMatch[1].replace(/\+/g, ' '));
+      }
+
+      if (lat === null || lon === null) {
+        sendJson(res, 422, {
+          error: 'Could not extract coordinates from that link. Try long-pressing the pin in Google Maps to copy coordinates.',
+          finalUrl,
+          label,
+        });
+        return;
+      }
+
+      sendJson(res, 200, { lat, lon, label, finalUrl });
+      return;
+    }
+
     const session = await requireAuth(req);
 
     if (urlPath === '/getZoneRequests') {
