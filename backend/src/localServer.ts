@@ -679,6 +679,46 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (urlPath === '/updateProfile') {
+      const auth = req.headers.authorization || '';
+      const rawToken = auth.slice(7).trim();
+      const prevBlood = session.bloodGroup;
+      const nextBlood = body.bloodGroup ? String(body.bloodGroup) : session.bloodGroup;
+      const nextZone4 = body.zoneGeohash4 ? String(body.zoneGeohash4) : session.zoneGeohash4;
+      const nextZone5 = body.zoneGeohash5 ? String(body.zoneGeohash5) : session.zoneGeohash5;
+      const nextFcm = body.fcmToken ? String(body.fcmToken) : session.fcmToken || null;
+
+      const updated: StoredSession = {
+        ...session,
+        bloodGroup: nextBlood,
+        zoneGeohash4: nextZone4,
+        zoneGeohash5: nextZone5,
+        fcmToken: nextFcm,
+      };
+      if (rawToken) {
+        await store.saveSession(hashToken(rawToken), updated);
+      }
+
+      if (fcmMessaging && nextFcm && Array.isArray(body.subscribeTopics)) {
+        const topics = (body.subscribeTopics as unknown[]).map(String).slice(0, 15);
+        await Promise.allSettled([
+          ...topics.map((h) =>
+            fcmMessaging!.unsubscribeFromTopic(nextFcm, toFcmTopic(h, prevBlood))
+          ),
+          ...topics.map((h) =>
+            fcmMessaging!.subscribeToTopic(nextFcm, toFcmTopic(h, nextBlood))
+          ),
+        ]);
+      }
+
+      sendJson(res, 200, {
+        bloodGroup: updated.bloodGroup,
+        zoneGeohash4: updated.zoneGeohash4,
+        zoneGeohash5: updated.zoneGeohash5,
+      });
+      return;
+    }
+
     sendJson(res, 404, { error: 'Unknown endpoint' });
   } catch (err) {
     const msg = (err as Error).message;

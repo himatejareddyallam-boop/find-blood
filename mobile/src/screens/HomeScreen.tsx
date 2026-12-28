@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  LayoutAnimation,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  UIManager,
   View,
 } from 'react-native';
 import { useTheme } from '../ThemeContext';
@@ -15,6 +18,7 @@ import { BloodPulseDrop } from '../components/BloodPulseDrop';
 import { ChatSection } from '../components/ChatSection';
 import { GeohashRadar } from '../components/GeohashRadar';
 import { MapLocationPicker } from '../components/MapLocationPicker';
+import { ProfileSection } from '../components/ProfileSection';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { WorkflowStepper } from '../components/WorkflowStepper';
 import { ALL_BLOOD_GROUPS, canDonateTo } from '../core/blood';
@@ -37,6 +41,10 @@ import {
 import { clearAnonymousSession, saveAnonymousSession } from '../services/storage';
 import { RADIUS } from '../theme';
 
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
+
 interface HomeScreenProps {
   session: AnonymousSession;
   zone: LocalZoneSnapshot;
@@ -46,12 +54,13 @@ interface HomeScreenProps {
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   session,
-  zone,
+  zone: initialZone,
   onSessionUpdate,
   onSignOut,
 }) => {
   const { colors } = useTheme();
-  const [tab, setTab] = useState<'POOL' | 'MINE' | 'CHAT'>('POOL');
+  const [zone, setZone] = useState<LocalZoneSnapshot>(initialZone);
+  const [tab, setTab] = useState<'POOL' | 'MINE' | 'CHAT' | 'PROFILE'>('POOL');
   const [requests, setRequests] = useState<BloodRequest[]>([]);
   const [messagesByReq, setMessagesByReq] = useState<Record<string, RelayMessage[]>>({});
   const [refreshing, setRefreshing] = useState(false);
@@ -310,30 +319,37 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     );
   };
 
-  const handleSignOut = () => {
-    Alert.alert('Session & Data', 'Choose how you want to exit:', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Reset Local Token',
-        onPress: async () => {
-          await clearAnonymousSession();
-          onSignOut();
+  const switchTab = (next: 'POOL' | 'MINE' | 'CHAT' | 'PROFILE') => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setTab(next);
+  };
+
+  const handleResetLocal = async () => {
+    await clearAnonymousSession();
+    onSignOut();
+  };
+
+  const handleDeleteAccount = () => {
+    Alert.alert(
+      'Delete Server Data?',
+      'This removes your anonymous session from the server and signs you out.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete & Exit',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await FindBloodApi.deleteAccount(session);
+            } catch {
+              // Proceed to local cleanup
+            }
+            await clearAnonymousSession();
+            onSignOut();
+          },
         },
-      },
-      {
-        text: 'Delete Data & Exit',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await FindBloodApi.deleteAccount(session);
-          } catch {
-            // Proceed to local cleanup even if offline
-          }
-          await clearAnonymousSession();
-          onSignOut();
-        },
-      },
-    ]);
+      ]
+    );
   };
 
   return (
@@ -360,10 +376,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <View style={styles.headerRight}>
           <ThemeToggle />
           <Pressable
-            onPress={handleSignOut}
+            onPress={() => switchTab('PROFILE')}
             style={[styles.resetBtn, { backgroundColor: colors.surfaceMuted }]}
           >
-            <Text style={[styles.resetText, { color: colors.slate }]}>Reset</Text>
+            <Text style={[styles.resetText, { color: colors.slate }]}>
+              {session.bloodGroup}
+            </Text>
           </Pressable>
         </View>
       </View>
@@ -393,7 +411,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         style={[styles.segmentWrap, { backgroundColor: colors.surfaceMuted }]}
       >
         <Pressable
-          onPress={() => setTab('POOL')}
+          onPress={() => switchTab('POOL')}
           style={[
             styles.segmentBtn,
             tab === 'POOL' && { backgroundColor: colors.surface },
@@ -405,11 +423,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               { color: tab === 'POOL' ? colors.text : colors.textSecondary },
             ]}
           >
-            25 km Pool
+            Pool
           </Text>
         </Pressable>
         <Pressable
-          onPress={() => setTab('MINE')}
+          onPress={() => switchTab('MINE')}
           style={[
             styles.segmentBtn,
             tab === 'MINE' && { backgroundColor: colors.surface },
@@ -421,11 +439,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               { color: tab === 'MINE' ? colors.text : colors.textSecondary },
             ]}
           >
-            My Activity
+            Activity
           </Text>
         </Pressable>
         <Pressable
-          onPress={() => setTab('CHAT')}
+          onPress={() => switchTab('CHAT')}
           style={[
             styles.segmentBtn,
             tab === 'CHAT' && { backgroundColor: colors.surface },
@@ -440,6 +458,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             {activeChatCount > 0 ? `Chat (${activeChatCount})` : 'Chat'}
           </Text>
         </Pressable>
+        <Pressable
+          onPress={() => switchTab('PROFILE')}
+          style={[
+            styles.segmentBtn,
+            tab === 'PROFILE' && { backgroundColor: colors.surface },
+          ]}
+        >
+          <Text
+            style={[
+              styles.segmentText,
+              { color: tab === 'PROFILE' ? colors.text : colors.textSecondary },
+            ]}
+          >
+            Profile
+          </Text>
+        </Pressable>
       </View>
 
       <ScrollView
@@ -452,7 +486,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           />
         }
       >
-        {tab === 'CHAT' ? (
+        {tab === 'PROFILE' ? (
+          <ProfileSection
+            session={session}
+            zone={zone}
+            cooldownDaysRemaining={cooldownDaysRemaining}
+            onSessionUpdate={onSessionUpdate}
+            onZoneUpdate={setZone}
+            onResetLocal={handleResetLocal}
+            onDeleteAccount={handleDeleteAccount}
+          />
+        ) : tab === 'CHAT' ? (
           <ChatSection
             anonymousId={session.anonymousId}
             requests={requests}
@@ -703,7 +747,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </ScrollView>
 
       {/* Floating Broadcast CTA */}
-      {tab !== 'CHAT' && (
+      {tab !== 'CHAT' && tab !== 'PROFILE' && (
         <Pressable
           onPress={() => setShowCreate(true)}
           style={[styles.fab, { backgroundColor: colors.crimson }]}

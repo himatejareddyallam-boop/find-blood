@@ -53,9 +53,8 @@ export const GeohashRadar: React.FC<GeohashRadarProps> = ({
 
   const mapHtml = useMemo(() => {
     const center = decodeGeohashBounds(centerGeohash5);
-    const tileUrl = isDark
-      ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-      : 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+    const tileUrl =
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
 
     const geohashBoxes = targetGeohash4Topics.slice(0, 12).map((h) => {
       const b = decodeGeohashBounds(h);
@@ -89,6 +88,7 @@ export const GeohashRadar: React.FC<GeohashRadarProps> = ({
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
     html, body, #map { height: 100%; width: 100%; margin: 0; padding: 0; background: ${colors.bg}; }
+    ${isDark ? '.leaflet-tile-pane { filter: invert(92%) hue-rotate(180deg) brightness(95%) contrast(90%); }' : ''}
     .leaflet-control-attribution { font-size: 9px !important; opacity: 0.6; }
     .blood-pin {
       background: ${colors.crimson};
@@ -237,7 +237,7 @@ export const GeohashRadar: React.FC<GeohashRadarProps> = ({
           ]}
         >
           <MapWebView
-            source={{ html: mapHtml }}
+            source={{ html: mapHtml, baseUrl: 'https://find-blood-api.onrender.com' }}
             style={styles.webview}
             originWhitelist={['*']}
             javaScriptEnabled

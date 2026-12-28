@@ -547,4 +547,22 @@ export const FindBloodApi = {
       session.anonymousToken
     );
   },
+
+  async updateProfile(
+    session: AnonymousSession,
+    patch: {
+      bloodGroup: BloodGroup;
+      zoneGeohash4: string;
+      zoneGeohash5: string;
+      fcmToken?: string | null;
+      subscribeTopics?: string[];
+    }
+  ): Promise<void> {
+    if (!API_BASE_URL) return;
+    await postJson(
+      '/updateProfile',
+      patch,
+      session.anonymousToken
+    );
+  },
 };

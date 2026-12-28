@@ -1,5 +1,5 @@
 import * as Location from 'expo-location';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -37,18 +37,40 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
   const [locating, setLocating] = useState(false);
   const [results, setResults] = useState<MapPlaceResult[]>([]);
   const [pinLabel, setPinLabel] = useState('Tap anywhere on map to point location');
+  const skipNextAutoSearchRef = useRef(false);
 
-  const handleSearch = async () => {
-    const q = query.trim();
-    if (!q) return;
+  const runSearch = async (text: string) => {
+    const q = text.trim();
+    if (!q) {
+      setResults([]);
+      return;
+    }
     setSearching(true);
     try {
-      const found = await MapApi.searchPlaces(q);
+      const found = await MapApi.searchPlaces(q, initialLat, initialLon);
       setResults(found);
     } finally {
       setSearching(false);
     }
   };
+
+  useEffect(() => {
+    if (skipNextAutoSearchRef.current) {
+      skipNextAutoSearchRef.current = false;
+      return;
+    }
+    const q = query.trim();
+    if (q.length < 3) {
+      if (q.length === 0) setResults([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      runSearch(q);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const handleSearch = () => runSearch(query);
 
   const moveMapPin = (lat: number, lon: number, label?: string) => {
     const zone = computeZoneFromCoords(lat, lon, 'map');
@@ -85,9 +107,8 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
   };
 
   const mapHtml = useMemo(() => {
-    const tileUrl = isDark
-      ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-      : 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+    const tileUrl =
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
     const accent = colors.crimson;
 
     return `<!DOCTYPE html>
@@ -98,6 +119,7 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <style>
     html, body, #map { height: 100%; width: 100%; margin: 0; padding: 0; background: ${colors.bg}; }
+    ${isDark ? '.leaflet-tile-pane { filter: invert(92%) hue-rotate(180deg) brightness(95%) contrast(90%); }' : ''}
     .leaflet-control-attribution { font-size: 9px !important; opacity: 0.65; }
   </style>
 </head>
@@ -203,6 +225,8 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
             <Pressable
               key={item.id}
               onPress={() => {
+                skipNextAutoSearchRef.current = true;
+                setQuery(item.label.split(',').slice(0, 2).join(','));
                 moveMapPin(item.lat, item.lon, item.label);
                 setResults([]);
               }}
@@ -241,7 +265,7 @@ export const MapLocationPicker: React.FC<MapLocationPickerProps> = ({
         ) : (
           <MapWebView
             ref={webRef}
-            source={{ html: mapHtml }}
+            source={{ html: mapHtml, baseUrl: 'https://find-blood-api.onrender.com' }}
             style={styles.webview}
             originWhitelist={['*']}
             javaScriptEnabled
