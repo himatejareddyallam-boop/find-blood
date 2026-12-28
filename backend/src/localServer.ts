@@ -378,33 +378,33 @@ const server = http.createServer(async (req, res) => {
       let lat: number | null = null;
       let lon: number | null = null;
 
-      const patterns = [
+      const urlPatterns = [
         /@(-?\d{1,2}\.\d{4,}),(-?\d{1,3}\.\d{4,})/,
         /!3d(-?\d{1,2}\.\d{4,})!4d(-?\d{1,3}\.\d{4,})/,
         /[?&](?:q|ll|center)=(-?\d{1,2}\.\d{4,})(?:%2C|,)(-?\d{1,3}\.\d{4,})/i,
       ];
 
-      for (const source of [finalUrl, html]) {
-        for (const pat of patterns) {
-          const m = source.match(pat);
-          if (m) {
-            const pLat = parseFloat(m[1]);
-            const pLon = parseFloat(m[2]);
-            if (
-              !Number.isNaN(pLat) &&
-              !Number.isNaN(pLon) &&
-              pLat >= -90 &&
-              pLat <= 90 &&
-              pLon >= -180 &&
-              pLon <= 180
-            ) {
-              lat = pLat;
-              lon = pLon;
-              break;
-            }
+      for (const pat of urlPatterns) {
+        const m = finalUrl.match(pat);
+        if (m) {
+          const pLat = parseFloat(m[1]);
+          const pLon = parseFloat(m[2]);
+          if (pLat >= -90 && pLat <= 90 && pLon >= -180 && pLon <= 180) {
+            lat = pLat;
+            lon = pLon;
+            break;
           }
         }
-        if (lat !== null && lon !== null) break;
+      }
+
+      if (lat === null || lon === null) {
+        const htmlCenter = html.match(
+          /staticmap\?[^"']*center=(-?\d{1,2}\.\d{4,})(?:%2C|,)(-?\d{1,3}\.\d{4,})/i
+        );
+        if (htmlCenter) {
+          lat = parseFloat(htmlCenter[1]);
+          lon = parseFloat(htmlCenter[2]);
+        }
       }
 
       let label: string | undefined;
