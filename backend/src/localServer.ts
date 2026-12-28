@@ -16,6 +16,22 @@ const COOLDOWN_MS = 100 * 24 * 60 * 60 * 1000;
 const MAX_FOLLOW_UPS = 3;
 const ANDROID_CHANNEL_ID = 'urgent-blood';
 
+const COMPATIBLE_DONORS: Record<string, string[]> = {
+  'O-': ['O-'],
+  'O+': ['O-', 'O+'],
+  'A-': ['O-', 'A-'],
+  'A+': ['O-', 'O+', 'A-', 'A+'],
+  'B-': ['O-', 'B-'],
+  'B+': ['O-', 'O+', 'B-', 'B+'],
+  'AB-': ['O-', 'A-', 'B-', 'AB-'],
+  'AB+': ['O-', 'O+', 'A-', 'A+', 'B-', 'B+', 'AB-', 'AB+'],
+};
+
+function toFcmTopic(geohash4: string, bloodGroup: string): string {
+  const bgKey = bloodGroup.trim().toUpperCase().replace('+', 'p').replace('-', 'm');
+  return `geohash_${geohash4}_${bgKey}`;
+}
+
 let fcmMessaging: admin.messaging.Messaging | null = null;
 let firestoreEnabled = false;
 
@@ -310,9 +326,19 @@ const server = http.createServer(async (req, res) => {
 
       if (fcmMessaging && stored.fcmToken && Array.isArray(body.subscribeTopics)) {
         const topics = (body.subscribeTopics as unknown[]).map(String).slice(0, 15);
-        await Promise.allSettled(
-          topics.map((h) => fcmMessaging!.subscribeToTopic(stored.fcmToken!, `geohash_${h}`))
-        );
+        await Promise.allSettled([
+          // Unsubscribe from legacy blood-agnostic topics if previously subscribed
+          ...topics.map((h) =>
+            fcmMessaging!.unsubscribeFromTopic(stored.fcmToken!, `geohash_${h}`)
+          ),
+          // Subscribe only to (geohash4 + donor bloodGroup) topics
+          ...topics.map((h) =>
+            fcmMessaging!.subscribeToTopic(
+              stored.fcmToken!,
+              toFcmTopic(h, stored.bloodGroup)
+            )
+          ),
+        ]);
       }
 
       sendJson(res, 200, {
@@ -410,11 +436,15 @@ const server = http.createServer(async (req, res) => {
       await store.saveRequest(reqDoc);
 
       if (fcmMessaging) {
-        const topics = reqDoc.targetGeohash4Topics.slice(0, 15);
+        const hashes = reqDoc.targetGeohash4Topics.slice(0, 15);
+        const compatibleDonors = COMPATIBLE_DONORS[reqDoc.bloodGroup] || [reqDoc.bloodGroup];
+        const targetTopics = hashes.flatMap((hash) =>
+          compatibleDonors.map((donorBg) => toFcmTopic(hash, donorBg))
+        );
         await Promise.allSettled(
-          topics.map((hash) =>
+          targetTopics.map((topic) =>
             fcmMessaging!.send({
-              topic: `geohash_${hash}`,
+              topic,
               notification: {
                 title: `Urgent ${reqDoc.bloodGroup} Blood Needed`,
                 body: `${reqDoc.hospitalLandmark} · Zone #${reqDoc.centerGeohash5}`,
