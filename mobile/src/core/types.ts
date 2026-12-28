@@ -38,6 +38,9 @@ export interface BloodRequest {
   unitsNeeded: number;
   /** Public hospital or blood bank landmark (never personal home address) */
   hospitalLandmark: string;
+  /** Optional exact meeting coordinates shared by requester for Google Maps accuracy */
+  meetingLat?: number | null;
+  meetingLon?: number | null;
   /** Precision-5 geohash of the hospital/request zone */
   centerGeohash5: string;
   /** Precision-4 geohash topics targeted within 25 km radius */

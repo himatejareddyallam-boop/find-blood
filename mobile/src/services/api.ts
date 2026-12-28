@@ -32,6 +32,8 @@ export interface CreateRequestInput {
   bloodGroup: BloodGroup;
   unitsNeeded: number;
   hospitalLandmark: string;
+  meetingLat?: number | null;
+  meetingLon?: number | null;
   centerGeohash5: string;
   targetGeohash4Topics: string[];
   targetGeohash5Cells: string[];
@@ -199,6 +201,8 @@ class DecentralizedSimulator {
       bloodGroup: input.bloodGroup,
       unitsNeeded: input.unitsNeeded,
       hospitalLandmark: input.hospitalLandmark.trim(),
+      meetingLat: input.meetingLat ?? null,
+      meetingLon: input.meetingLon ?? null,
       centerGeohash5: input.centerGeohash5,
       targetGeohash4Topics: input.targetGeohash4Topics,
       targetGeohash5Cells: input.targetGeohash5Cells,

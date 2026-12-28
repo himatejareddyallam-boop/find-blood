@@ -415,6 +415,8 @@ const server = http.createServer(async (req, res) => {
         bloodGroup: String(body.bloodGroup || 'O-'),
         unitsNeeded: Number(body.unitsNeeded || 1),
         hospitalLandmark: String(body.hospitalLandmark || '').trim(),
+        meetingLat: typeof body.meetingLat === 'number' ? body.meetingLat : null,
+        meetingLon: typeof body.meetingLon === 'number' ? body.meetingLon : null,
         centerGeohash5: String(body.centerGeohash5 || session.zoneGeohash5),
         targetGeohash4Topics: Array.isArray(body.targetGeohash4Topics)
           ? body.targetGeohash4Topics.map(String)

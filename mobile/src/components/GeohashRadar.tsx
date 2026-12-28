@@ -75,8 +75,8 @@ export const GeohashRadar: React.FC<GeohashRadarProps> = ({
           id: r.id,
           bloodGroup: r.bloodGroup,
           landmark: r.hospitalLandmark,
-          lat: b.lat,
-          lon: b.lon,
+          lat: typeof r.meetingLat === 'number' ? r.meetingLat : b.lat,
+          lon: typeof r.meetingLon === 'number' ? r.meetingLon : b.lon,
         };
       });
 
@@ -290,7 +290,7 @@ export const GeohashRadar: React.FC<GeohashRadarProps> = ({
 
       <Text style={[styles.caption, { color: colors.textMuted }]}>
         {viewMode === 'MAP'
-          ? '25 km broadcast circle · Tap any blood pin to highlight request'
+          ? 'Pin shows coarse zone · Tap "Open in Google Maps" for exact landmark'
           : selectedTopic
           ? `FCM topic: geohash_${selectedTopic} (routed without storing user coordinates)`
           : 'Tap any geohash cell to inspect its anonymous FCM routing topic'}

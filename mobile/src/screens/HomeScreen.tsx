@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   LayoutAnimation,
+  Linking,
   Modal,
   Platform,
   Pressable,
@@ -32,7 +33,13 @@ import {
   RequestStatus,
 } from '../core/types';
 import { AuthExpiredError, FindBloodApi } from '../services/api';
-import { LocalZoneSnapshot, detectLocalZone, openGoogleMapsNavigation } from '../services/location';
+import {
+  LocalZoneSnapshot,
+  computeZoneFromCoords,
+  detectLocalZone,
+  openGoogleMapsNavigation,
+  parseCoordinatesInput,
+} from '../services/location';
 import {
   cancelFollowUpReminders,
   notifyImmediate,
@@ -69,9 +76,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [reqBloodGroup, setReqBloodGroup] = useState<BloodGroup>('O-');
   const [unitsNeeded, setUnitsNeeded] = useState('1');
   const [landmark, setLandmark] = useState('');
-  const [locationMode, setLocationMode] = useState<'PRESENT' | 'MAP'>('PRESENT');
+  const [locationMode, setLocationMode] = useState<'PRESENT' | 'MAP' | 'COORDS'>('PRESENT');
   const [requestZone, setRequestZone] = useState<LocalZoneSnapshot>(zone);
   const [detectingGps, setDetectingGps] = useState(false);
+  const [coordPaste, setCoordPaste] = useState('');
+  const [coordLat, setCoordLat] = useState('');
+  const [coordLon, setCoordLon] = useState('');
 
   const [selectedChatReqId, setSelectedChatReqId] = useState<string | null>(null);
 
@@ -201,10 +211,53 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     }
   };
 
+  const handleApplyCoords = (latStr: string, lonStr: string) => {
+    const lat = parseFloat(latStr.trim());
+    const lon = parseFloat(lonStr.trim());
+    if (
+      Number.isNaN(lat) ||
+      Number.isNaN(lon) ||
+      lat < -90 ||
+      lat > 90 ||
+      lon < -180 ||
+      lon > 180
+    ) {
+      Alert.alert(
+        'Invalid Coordinates',
+        'Enter valid Latitude (-90 to 90) and Longitude (-180 to 180), e.g. 17.4486 and 78.3816.'
+      );
+      return;
+    }
+    const next = computeZoneFromCoords(lat, lon, 'map');
+    setRequestZone(next);
+    Alert.alert('Coordinates Applied', `Exact pin set for zone #${next.zoneGeohash5}.`);
+  };
+
   const handleBroadcast = async () => {
     if (!landmark.trim()) {
-      Alert.alert('Missing Landmark', 'Enter a public hospital or blood bank name.');
+      Alert.alert('Missing Landmark', 'Enter a meeting area or hospital landmark.');
       return;
+    }
+    let activeZone = requestZone;
+    if (locationMode === 'COORDS') {
+      const lat = parseFloat(coordLat.trim());
+      const lon = parseFloat(coordLon.trim());
+      if (
+        Number.isNaN(lat) ||
+        Number.isNaN(lon) ||
+        lat < -90 ||
+        lat > 90 ||
+        lon < -180 ||
+        lon > 180
+      ) {
+        Alert.alert(
+          'Missing Coordinates',
+          'Paste or enter valid Latitude & Longitude from Google Maps.'
+        );
+        return;
+      }
+      activeZone = computeZoneFromCoords(lat, lon, 'map');
+      setRequestZone(activeZone);
     }
     const units = Math.max(1, Math.min(6, parseInt(unitsNeeded, 10) || 1));
     try {
@@ -212,13 +265,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         bloodGroup: reqBloodGroup,
         unitsNeeded: units,
         hospitalLandmark: landmark.trim(),
-        centerGeohash5: requestZone.zoneGeohash5,
-        targetGeohash4Topics: requestZone.targetGeohash4Topics,
-        targetGeohash5Cells: requestZone.targetGeohash5Cells,
+        meetingLat: activeZone.lat ?? null,
+        meetingLon: activeZone.lon ?? null,
+        centerGeohash5: activeZone.zoneGeohash5,
+        targetGeohash4Topics: activeZone.targetGeohash4Topics,
+        targetGeohash5Cells: activeZone.targetGeohash5Cells,
       });
       setLandmark('');
+      setCoordPaste('');
       setShowCreate(false);
-      setTab('MINE');
+      switchTab('MINE');
       await loadFeed();
     } catch (e) {
       Alert.alert('Broadcast Error', e instanceof Error ? e.message : 'Unable to broadcast');
@@ -230,7 +286,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       await FindBloodApi.acceptRequest(session, req.id);
       await scheduleDaily730PmFollowUps(req.id, req.hospitalLandmark, req.bloodGroup);
       await loadFeed();
-      openGoogleMapsNavigation(req.centerGeohash5);
+      openGoogleMapsNavigation(
+        req.centerGeohash5,
+        req.hospitalLandmark,
+        req.meetingLat,
+        req.meetingLon
+      );
     } catch (e) {
       Alert.alert('Cannot Accept', e instanceof Error ? e.message : 'Action failed');
     }
@@ -656,29 +717,35 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       </Pressable>
                     )}
 
-                  {!isRequester &&
-                    (req.status === 'WAITING_FOR_DONOR' ||
-                      req.status === 'DONOR_ON_THE_WAY') && (
-                      <Pressable
-                        onPress={() => openGoogleMapsNavigation(req.centerGeohash5)}
+                  {(req.status === 'WAITING_FOR_DONOR' ||
+                    req.status === 'DONOR_ON_THE_WAY') && (
+                    <Pressable
+                      onPress={() =>
+                        openGoogleMapsNavigation(
+                          req.centerGeohash5,
+                          req.hospitalLandmark,
+                          req.meetingLat,
+                          req.meetingLon
+                        )
+                      }
+                      style={[
+                        styles.outlineBtn,
+                        {
+                          borderColor: colors.border,
+                          backgroundColor: colors.surface,
+                        },
+                      ]}
+                    >
+                      <Text
                         style={[
-                          styles.outlineBtn,
-                          {
-                            borderColor: colors.border,
-                            backgroundColor: colors.surface,
-                          },
+                          styles.outlineBtnText,
+                          { color: colors.text },
                         ]}
                       >
-                        <Text
-                          style={[
-                            styles.outlineBtnText,
-                            { color: colors.text },
-                          ]}
-                        >
-                          Navigate (Google Maps)
-                        </Text>
-                      </Pressable>
-                    )}
+                        Open in Google Maps
+                      </Text>
+                    </Pressable>
+                  )}
 
                   {isDonor && req.status === 'DONOR_ON_THE_WAY' && (
                     <Pressable
@@ -848,10 +915,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                           locationMode === 'PRESENT'
                             ? colors.text
                             : colors.textSecondary,
+                        fontSize: 12,
                       },
                     ]}
                   >
-                    Present Location
+                    Present
                   </Text>
                 </Pressable>
                 <Pressable
@@ -871,10 +939,35 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                           locationMode === 'MAP'
                             ? colors.text
                             : colors.textSecondary,
+                        fontSize: 12,
                       },
                     ]}
                   >
-                    Search on Map
+                    Map Pin
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setLocationMode('COORDS')}
+                  style={[
+                    styles.segmentBtn,
+                    locationMode === 'COORDS' && {
+                      backgroundColor: colors.surface,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.segmentText,
+                      {
+                        color:
+                          locationMode === 'COORDS'
+                            ? colors.text
+                            : colors.textSecondary,
+                        fontSize: 12,
+                      },
+                    ]}
+                  >
+                    Coordinates
                   </Text>
                 </Pressable>
               </View>
@@ -901,7 +994,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     >
                       {detectingGps
                         ? 'Detecting present location...'
-                        : `Using present location (${requestZone.targetGeohash4Topics.length} FCM zones)`}
+                        : `Exact GPS (${requestZone.lat?.toFixed(4) ?? '?'}, ${requestZone.lon?.toFixed(4) ?? '?'}) · ${requestZone.targetGeohash4Topics.length} FCM zones`}
                     </Text>
                   </View>
                   <Pressable
@@ -921,7 +1014,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     </Text>
                   </Pressable>
                 </View>
-              ) : (
+              ) : locationMode === 'MAP' ? (
                 <MapLocationPicker
                   initialLat={initialMapCenter.lat}
                   initialLon={initialMapCenter.lon}
@@ -932,6 +1025,117 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     }
                   }}
                 />
+              ) : (
+                <View
+                  style={[
+                    styles.coordsBox,
+                    {
+                      backgroundColor: colors.surfaceMuted,
+                      borderColor: colors.border,
+                    },
+                  ]}
+                >
+                  <View style={styles.coordsHeader}>
+                    <Text style={[styles.presentLocTitle, { color: colors.text }]}>
+                      Exact Google Maps Coordinates
+                    </Text>
+                    <Pressable
+                      onPress={() => Linking.openURL('https://maps.google.com')}
+                      style={[
+                        styles.outlineBtn,
+                        {
+                          borderColor: colors.border,
+                          backgroundColor: colors.surface,
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.outlineBtnText, { color: colors.crimson, fontSize: 11 }]}>
+                        Open Maps
+                      </Text>
+                    </Pressable>
+                  </View>
+                  <Text style={[styles.coordsHint, { color: colors.textSecondary }]}>
+                    1. Open Google Maps and long-press your exact meeting spot.
+                    {'\n'}2. Copy the coordinates (e.g. 17.4486, 78.3816) and paste below.
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: colors.bg,
+                        borderColor: colors.border,
+                        color: colors.text,
+                        marginBottom: 8,
+                      },
+                    ]}
+                    placeholder="Paste '17.4486, 78.3816' or Maps link..."
+                    placeholderTextColor={colors.textMuted}
+                    value={coordPaste}
+                    onChangeText={(txt) => {
+                      setCoordPaste(txt);
+                      const parsed = parseCoordinatesInput(txt);
+                      if (parsed) {
+                        setCoordLat(String(parsed.lat));
+                        setCoordLon(String(parsed.lon));
+                        setRequestZone(
+                          computeZoneFromCoords(parsed.lat, parsed.lon, 'map')
+                        );
+                      }
+                    }}
+                  />
+                  <View style={styles.latLonRow}>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          flex: 1,
+                          backgroundColor: colors.bg,
+                          borderColor: colors.border,
+                          color: colors.text,
+                        },
+                      ]}
+                      placeholder="Latitude (e.g. 17.4486)"
+                      placeholderTextColor={colors.textMuted}
+                      keyboardType="numbers-and-punctuation"
+                      value={coordLat}
+                      onChangeText={setCoordLat}
+                    />
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          flex: 1,
+                          backgroundColor: colors.bg,
+                          borderColor: colors.border,
+                          color: colors.text,
+                        },
+                      ]}
+                      placeholder="Longitude (e.g. 78.3816)"
+                      placeholderTextColor={colors.textMuted}
+                      keyboardType="numbers-and-punctuation"
+                      value={coordLon}
+                      onChangeText={setCoordLon}
+                    />
+                  </View>
+                  <Pressable
+                    onPress={() => handleApplyCoords(coordLat, coordLon)}
+                    style={[
+                      styles.outlineBtn,
+                      {
+                        marginTop: 8,
+                        borderColor: colors.crimsonBorder,
+                        backgroundColor: colors.crimsonSoft,
+                        alignItems: 'center',
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.outlineBtnText, { color: colors.crimson, fontSize: 12 }]}>
+                      Apply Exact Coordinates
+                    </Text>
+                  </Pressable>
+                </View>
               )}
 
               <Text style={[styles.label, { color: colors.slate }]}>
@@ -1241,6 +1445,26 @@ const styles = StyleSheet.create({
   presentLocSub: {
     fontSize: 11,
     marginTop: 2,
+  },
+  coordsBox: {
+    borderWidth: 1,
+    borderRadius: RADIUS.sm,
+    padding: 12,
+  },
+  coordsHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  coordsHint: {
+    fontSize: 11,
+    lineHeight: 16,
+    marginBottom: 8,
+  },
+  latLonRow: {
+    flexDirection: 'row',
+    gap: 8,
   },
   chatBox: {
     maxHeight: 200,

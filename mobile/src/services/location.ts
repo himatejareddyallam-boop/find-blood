@@ -7,6 +7,8 @@ export interface LocalZoneSnapshot {
   zoneGeohash5: string;
   targetGeohash4Topics: string[];
   targetGeohash5Cells: string[];
+  lat?: number;
+  lon?: number;
   source: 'gps' | 'preset' | 'map';
 }
 
@@ -36,6 +38,8 @@ export function computeZoneFromCoords(
     zoneGeohash5: encodeGeohash(lat, lon, 5),
     targetGeohash4Topics: getGeohashesWithinRadius(lat, lon, 25, 4),
     targetGeohash5Cells: getGeohashesWithinRadius(lat, lon, 25, 5),
+    lat,
+    lon,
     source,
   };
 }
@@ -57,13 +61,45 @@ export async function detectLocalZone(): Promise<LocalZoneSnapshot> {
 }
 
 /**
- * Opens Google Maps turn-by-turn navigation to the request's coarse geohash
- * zone (preserving zero exact home-address tracking).
+ * Parses "17.4486, 78.3816" or Google Maps URLs containing @lat,lon or q=lat,lon.
+ */
+export function parseCoordinatesInput(raw: string): { lat: number; lon: number } | null {
+  const match = raw.match(/(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/);
+  if (!match) return null;
+  const lat = parseFloat(match[1]);
+  const lon = parseFloat(match[2]);
+  if (
+    Number.isNaN(lat) ||
+    Number.isNaN(lon) ||
+    lat < -90 ||
+    lat > 90 ||
+    lon < -180 ||
+    lon > 180
+  ) {
+    return null;
+  }
+  return { lat, lon };
+}
+
+/**
+ * Opens Google Maps turn-by-turn navigation directly to exact coordinates when
+ * provided, falling back to landmark text or coarse geohash center.
  */
 export async function openGoogleMapsNavigation(
-  centerGeohash5: string
+  centerGeohash5: string,
+  landmark?: string,
+  meetingLat?: number | null,
+  meetingLon?: number | null
 ): Promise<void> {
-  const { lat, lon } = decodeGeohashBounds(centerGeohash5);
-  const url = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving`;
+  let dest: string;
+  if (typeof meetingLat === 'number' && typeof meetingLon === 'number') {
+    dest = `${meetingLat},${meetingLon}`;
+  } else if (landmark?.trim()) {
+    dest = encodeURIComponent(landmark.trim());
+  } else {
+    const { lat, lon } = decodeGeohashBounds(centerGeohash5);
+    dest = `${lat},${lon}`;
+  }
+  const url = `https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=driving`;
   await Linking.openURL(url);
 }

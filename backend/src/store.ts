@@ -27,6 +27,8 @@ export interface StoredRequest {
   bloodGroup: string;
   unitsNeeded: number;
   hospitalLandmark: string;
+  meetingLat?: number | null;
+  meetingLon?: number | null;
   centerGeohash5: string;
   targetGeohash4Topics: string[];
   targetGeohash5Cells: string[];
